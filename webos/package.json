@@ -1,0 +1,20 @@
+{
+  "name": "@orcflix/webos",
+  "private": true,
+  "type": "module",
+  "description": "LG webOS packaging for the OrcFlix client (ares-cli, Developer Mode).",
+  "scripts": {
+    "build": "tsc --noEmit -p .",
+    "test": "bun test",
+    "package": "bun scripts/build.ts",
+    "setup": "bun scripts/setup.ts",
+    "install-app": "bun scripts/install.ts",
+    "inspect": "bun scripts/inspect.ts",
+    "icons": "bun scripts/icons.ts"
+  },
+  "devDependencies": {
+    "@webos-tools/cli": "^3.2.6",
+    "@types/bun": "^1.4.5",
+    "typescript": "~6.0.3"
+  }
+}

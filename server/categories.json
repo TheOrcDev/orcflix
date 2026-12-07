@@ -1,0 +1,8 @@
+{
+  "Movies": { "icon": "film", "order": 1, "posterShape": "tall" },
+  "Shows": { "icon": "tv", "order": 2, "posterShape": "tall" },
+  "Cartoons": { "icon": "smile", "order": 3, "posterShape": "tall" },
+  "GoProVideos": { "label": "GoPro", "icon": "camera", "order": 4 },
+  "Home Videos": { "icon": "camera", "order": 5 },
+  "Photos": { "icon": "image", "order": 6 }
+}

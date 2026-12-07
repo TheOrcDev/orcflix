@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<title>OrcFlix</title>
+<rect width="32" height="32" rx="6" fill="#141414"/>
+<path fill="#E50914" fill-rule="evenodd" d="M12 4H20Q24 4 24 8V24Q24 28 20 28H12Q8 28 8 24V8Q8 4 12 4ZM14 8Q13 8 13 9V23Q13 24 14 24H18Q19 24 19 23V9Q19 8 18 8Z"/>
+</svg>

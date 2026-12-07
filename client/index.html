@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-booting>
+  <head>
+    <meta charset="UTF-8" />
+    <!-- The app draws a 1920x1080 stage scaled to the real viewport (src/platform/stage.ts). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OrcFlix</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- The start screen's (and the webOS launch splash's) background, before the CSS loads;
+         StartScreen removes data-booting when it leaves (styles.css). -->
+    <style>
+      html,
+      body {
+        background: #141414;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

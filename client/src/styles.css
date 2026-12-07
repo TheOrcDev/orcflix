@@ -1,0 +1,1311 @@
+@layer ui-sdk;
+
+:root {
+  --red: #e50914;
+  --bg: #0b0b0d;
+  --panel: #121216;
+  --text: #f5f5f1;
+  --muted: #a3a3a8;
+  --safe-x: 64px;
+  --safe-y: 48px;
+  --sidebar-width: 360px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  /* The letterbox bars: the stage's colour, so a bar left at an odd aspect blends in. */
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* Until the start screen leaves (index.html sets it, StartScreen removes it): the logo's
+   background, as the start screen and the webOS splash. */
+html[data-booting],
+html[data-booting] body {
+  background: #141414;
+}
+
+body {
+  /* The viewport, whatever its size: the stage is scaled into it (platform/stage.ts). */
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  font-family: 'Red Hat Display', system-ui, sans-serif;
+  color: var(--text);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* The 1920x1080 stage everything is laid out on, scaled to fit the viewport. A transformed
+   element is the containing block of its fixed children, so overlays stay on the stage. */
+.tv {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transform: translate(var(--stage-x, 0), var(--stage-y, 0))
+    scale(var(--stage-scale-x, var(--stage-scale, 1)), var(--stage-scale-y, var(--stage-scale, 1)));
+  width: 1920px;
+  height: 1080px;
+  display: flex;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* While something plays, the player reaches past the stage into the letterbox bars. */
+html[data-playing] .tv {
+  overflow: visible;
+}
+
+.splash {
+  margin: auto;
+  color: var(--red);
+  font-size: 160px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+
+.splash-error p {
+  margin: 24px 0 0;
+  color: var(--text);
+  font-size: 32px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* Sidebar */
+
+.sidebar {
+  flex: none;
+  width: var(--sidebar-width);
+  box-sizing: border-box;
+  padding: var(--safe-y) 28px var(--safe-y) var(--safe-x);
+  background: linear-gradient(90deg, #050506 0%, var(--panel) 100%);
+  border-right: 1px solid #1f1f25;
+}
+
+.sidebar-logo {
+  display: block;
+  width: 256px;
+  height: auto;
+  margin: 0 0 26px -12px;
+}
+
+.sidebar-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-heading {
+  margin: 36px 0 12px 20px;
+  padding-top: 28px;
+  border-top: 1px solid #26262d;
+  color: var(--muted);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.sidebar-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 32px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 160ms var(--ease),
+    color 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+
+.sidebar-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+}
+
+.sidebar-item[data-selected] {
+  color: var(--text);
+  background: rgb(229 9 20 / 0.16);
+}
+
+.sidebar-item[data-selected]::before {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: 14px;
+  bottom: 14px;
+  width: 6px;
+  border-radius: 3px;
+  background: var(--red);
+}
+
+.sidebar-item:focus {
+  color: #0b0b0d;
+  background: var(--text);
+  transform: scale(1.04);
+}
+
+.sidebar-item[data-selected]:focus {
+  color: #0b0b0d;
+  background: var(--text);
+}
+
+/* Content */
+
+.content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen-category {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen-header {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  padding: var(--safe-y) var(--safe-x) 0 56px;
+}
+
+.screen-header h1 {
+  margin: 0;
+  font-size: 56px;
+  font-weight: 800;
+}
+
+.screen-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 28px;
+}
+
+.screen-empty,
+.screen-loading {
+  padding: 24px 56px;
+  color: var(--muted);
+  font-size: 32px;
+}
+
+/* Poster grid */
+
+.poster-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: 32px 0 var(--safe-y) 56px;
+  box-sizing: border-box;
+  scroll-behavior: smooth;
+}
+
+.poster-grid::-webkit-scrollbar {
+  display: none;
+}
+
+.poster-grid-body {
+  position: relative;
+  width: var(--grid-width);
+}
+
+.poster-row {
+  position: absolute;
+  left: 0;
+  display: flex;
+  gap: var(--grid-gap);
+}
+
+.poster {
+  width: var(--poster-width);
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transform-origin: center top;
+  transition: transform 200ms var(--ease);
+}
+
+.poster-frame {
+  position: relative;
+  display: block;
+  width: var(--poster-width);
+  height: var(--poster-height);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1c1c22;
+  /* 6px stays 4px wide on a 1280x720 TV browser, where the stage is scaled to 2/3. */
+  outline: 6px solid transparent;
+  outline-offset: 3px;
+  transition:
+    outline-color 200ms var(--ease),
+    box-shadow 200ms var(--ease);
+}
+
+.poster-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.home-row[data-mixed] .poster-frame img {
+  object-fit: contain;
+}
+
+.poster-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.68);
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.poster-badge-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.poster-album .poster-frame {
+  box-shadow:
+    6px -6px 0 -2px #2a2a32,
+    12px -12px 0 -4px #1f1f25;
+  overflow: visible;
+}
+
+.poster-album .poster-frame img {
+  border-radius: 10px;
+}
+
+.album-header {
+  align-items: flex-end;
+}
+
+.breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 26px;
+  font-weight: 600;
+}
+
+.breadcrumb li + li::before {
+  content: '›';
+  margin: 0 12px;
+}
+
+.breadcrumb li[aria-current] {
+  color: var(--text);
+}
+
+.poster-title {
+  display: block;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 200ms var(--ease);
+}
+
+.poster:focus {
+  position: relative;
+  z-index: 1;
+  transform: scale(1.1);
+}
+
+.poster:focus .poster-frame {
+  outline-color: var(--red);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.7);
+}
+
+.poster:focus .poster-title {
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* Home */
+
+.screen-home {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hero {
+  position: relative;
+  flex: none;
+  height: 520px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.hero-backdrop {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: -2;
+  width: 80%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.7;
+  animation: hero-in 400ms var(--ease);
+}
+
+.hero[data-shape='tall'] .hero-backdrop {
+  width: 100%;
+  opacity: 0.5;
+  filter: blur(28px) saturate(1.2);
+  transform: scale(1.15);
+}
+
+.hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(90deg, var(--bg) 18%, rgb(11 11 13 / 0.75) 45%, rgb(11 11 13 / 0) 80%),
+    linear-gradient(0deg, var(--bg) 0%, rgb(11 11 13 / 0) 45%);
+}
+
+.hero-poster {
+  position: absolute;
+  right: 120px;
+  top: 56px;
+  z-index: -1;
+  height: 400px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.7);
+  animation: hero-in 400ms var(--ease);
+}
+
+.hero-body {
+  max-width: 940px;
+  padding: 0 0 32px 56px;
+}
+
+.hero-title {
+  margin: 0;
+  font-size: 76px;
+  font-weight: 800;
+  line-height: 1.05;
+  text-shadow: 0 4px 24px rgb(0 0 0 / 0.6);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hero-meta {
+  display: flex;
+  gap: 14px;
+  margin: 18px 0 28px;
+  color: #d4d4d8;
+  font-size: 28px;
+  font-weight: 500;
+}
+
+.hero-meta span + span::before {
+  content: '•';
+  margin-right: 14px;
+  color: var(--muted);
+}
+
+.hero-actions {
+  display: flex;
+  gap: 20px;
+}
+
+.hero-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 40px 16px 32px;
+  border: 0;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.18);
+  font-size: 30px;
+  font-weight: 700;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 160ms var(--ease),
+    color 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+
+.hero-action-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.hero-action:focus {
+  color: #0b0b0d;
+  background: var(--text);
+  transform: scale(1.06);
+  box-shadow: 0 0 0 6px var(--red);
+}
+
+@keyframes hero-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.home-rows {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: 400px;
+  box-sizing: border-box;
+}
+
+.home-rows::-webkit-scrollbar,
+.row-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.home-row-title {
+  margin: 12px 0 0 56px;
+  font-size: 32px;
+  font-weight: 700;
+}
+
+.row-strip {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+}
+
+.row-strip-body {
+  position: relative;
+  height: calc(var(--poster-height) + 100px);
+}
+
+.row-cell {
+  position: absolute;
+  top: 16px;
+  left: 0;
+}
+
+.poster-progress {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.3);
+  overflow: hidden;
+}
+
+.poster-progress span {
+  display: block;
+  height: 100%;
+  background: var(--red);
+}
+
+.shell {
+  display: contents;
+}
+
+/* Full screen: the whole viewport, letterbox bars included (platform/stage.ts), so the video
+   is centered and letterboxed by object-fit on the real screen, not only on the stage. */
+.player,
+.photo-viewer {
+  position: absolute;
+  top: var(--view-y, 0);
+  left: var(--view-x, 0);
+  width: var(--view-width, 100%);
+  height: var(--view-height, 100%);
+  z-index: 10;
+  background: #000;
+  overflow: hidden;
+  outline: none;
+}
+
+.player-video,
+.photo-viewer-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.player-top,
+.player-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding: var(--safe-y) var(--safe-x);
+  opacity: 0;
+  transition: opacity 300ms var(--ease);
+}
+
+.player-top {
+  top: 0;
+  background: linear-gradient(rgb(0 0 0 / 0.8), transparent);
+}
+
+.player-bottom {
+  bottom: 0;
+  padding-top: 120px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.85));
+}
+
+.player[data-controls] .player-top,
+.player[data-controls] .player-bottom {
+  opacity: 1;
+}
+
+.player:not([data-controls]) {
+  cursor: none;
+}
+
+.player-title {
+  margin: 0;
+  font-size: 48px;
+  font-weight: 800;
+  text-shadow: 0 2px 12px rgb(0 0 0 / 0.6);
+}
+
+.player-timeline {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-bar {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.3);
+  overflow: hidden;
+}
+
+.player-bar span {
+  display: block;
+  height: 100%;
+  background: var(--red);
+}
+
+.player-controls {
+  display: flex;
+  gap: 20px;
+  margin-top: 28px;
+}
+
+.player-control {
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.14);
+  transition:
+    background 150ms var(--ease),
+    transform 150ms var(--ease);
+}
+
+.player-control:focus-visible,
+.player-control:focus {
+  outline: 4px solid #fff;
+  outline-offset: 3px;
+  background: var(--red);
+  transform: scale(1.08);
+}
+
+.player-control-icon {
+  width: 40px;
+  height: 40px;
+}
+
+/* TV subtitles: big, heavy, outlined so they stay readable over snow and sky. */
+.player-video::cue {
+  font-size: 52px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #fff;
+  background: rgb(0 0 0 / 0.35);
+  text-shadow:
+    0 0 4px #000,
+    0 0 4px #000,
+    2px 2px 3px #000,
+    -2px -2px 3px #000,
+    2px -2px 3px #000,
+    -2px 2px 3px #000;
+}
+
+/* Chromium (and webOS) draw cues in this box; lift it over the controls while they show. */
+.player-video::-webkit-media-text-track-container {
+  transition: transform 300ms var(--ease);
+}
+
+.player[data-controls] .player-video::-webkit-media-text-track-container {
+  transform: translateY(-250px);
+}
+
+.player-picker {
+  position: absolute;
+  left: calc(var(--safe-x) + 324px);
+  bottom: calc(var(--safe-y) + 116px);
+  min-width: 420px;
+  padding: 20px;
+  border-radius: 16px;
+  border: 2px solid rgb(255 255 255 / 0.2);
+  background: rgb(20 20 24 / 0.96);
+}
+
+.player-picker-title {
+  margin: 0 0 12px 12px;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.player-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  outline: none;
+}
+
+.player-picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 20px;
+  border-radius: 10px;
+  font-size: 32px;
+  outline: none;
+}
+
+.player-picker-option[data-highlighted] {
+  background: var(--red);
+  outline: 3px solid #fff;
+}
+
+.player-picker-check {
+  font-weight: 800;
+}
+
+.player-hint {
+  position: absolute;
+  right: var(--safe-x);
+  bottom: var(--safe-y);
+  margin: 0;
+  font-size: 26px;
+  color: var(--muted);
+}
+
+.player-fallback {
+  position: absolute;
+  top: calc(50% + 84px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  text-align: center;
+  font-size: 30px;
+  color: #fff;
+  text-shadow: 0 2px 8px rgb(0 0 0 / 0.8);
+}
+
+.player-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 96px;
+  height: 96px;
+  margin: -48px 0 0 -48px;
+  border: 8px solid rgb(255 255 255 / 0.2);
+  border-top-color: var(--red);
+  border-radius: 50%;
+  animation: player-spin 0.9s linear infinite;
+}
+
+@keyframes player-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.player-error {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 1100px;
+  margin: 0;
+  padding: 40px 56px;
+  border-radius: 16px;
+  border: 2px solid var(--red);
+  background: rgb(20 20 24 / 0.94);
+  text-align: center;
+  font-size: 30px;
+}
+
+.player-error h2 {
+  margin: 0 0 16px;
+  font-size: 40px;
+}
+
+.player-error p {
+  margin: 0;
+}
+
+.player-error .player-error-hint {
+  margin-top: 24px;
+  color: var(--muted);
+}
+
+.player-error-tried {
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 24px;
+  color: var(--muted);
+}
+
+.player-error-actions {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  margin-top: 32px;
+}
+
+.player-error-button {
+  min-width: 220px;
+  padding: 14px 32px;
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.12);
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.player-error-button:focus {
+  outline: none;
+  border-color: var(--red);
+  background: #fff;
+  color: #141414;
+}
+
+/* Nothing to control while the error shows. */
+.player[data-error] .player-bottom {
+  visibility: hidden;
+}
+
+.photo-viewer-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 80px var(--safe-x) var(--safe-y);
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.75));
+  font-size: 30px;
+}
+
+.photo-viewer-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Start screen: see StartScreen.tsx. Its first frame is webos/art/splash.svg (the launch
+   splash), so keep the background, the wordmark size and the "O" start pose in step with it. */
+
+.start-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  background: #141414;
+  overflow: hidden;
+  transition: opacity 500ms ease-in;
+}
+
+.start-screen.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.start-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1600px;
+  height: 1000px;
+  margin: -500px 0 0 -800px;
+  background: radial-gradient(
+    closest-side,
+    rgba(229, 9, 20, 0.32),
+    rgba(229, 9, 20, 0.1) 55%,
+    rgba(229, 9, 20, 0)
+  );
+  opacity: 0;
+  animation: start-glow 1300ms var(--ease) 700ms both;
+  will-change: transform, opacity;
+}
+
+/* 640x244 logo at 1.625x, centred. */
+.start-wordmark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1040px;
+  height: 396.5px;
+  margin: -198.25px 0 0 -520px;
+  transition: transform 500ms ease-in;
+}
+
+.is-leaving .start-wordmark {
+  transform: scale(1.06);
+}
+
+.start-letter {
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
+}
+
+.start-letter svg {
+  display: block;
+  overflow: visible;
+}
+
+/* The "O" starts centred on the screen at 1.5x (the splash frame) and settles into the word. */
+.start-o {
+  animation: start-o 900ms cubic-bezier(0.65, 0, 0.25, 1) 250ms both;
+}
+
+.start-letter:not(.start-o) {
+  /* Name (start-letter-<i>) and delay are set per letter in StartScreen.tsx. */
+  animation-duration: 650ms;
+  animation-timing-function: var(--ease);
+  animation-fill-mode: both;
+}
+
+.start-sheen {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* SVG user units: the band runs from left of the "O" to past the "X". */
+.start-sheen-band {
+  transform: translateX(-200px);
+  animation: start-sheen 750ms ease-in-out 1450ms both;
+}
+
+@keyframes start-o {
+  from {
+    transform: translateX(37.422%) scale(1.5);
+  }
+  to {
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes start-glow {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes start-sheen {
+  from {
+    transform: translateX(-200px);
+  }
+  to {
+    transform: translateX(680px);
+  }
+}
+
+/* Reduced motion: the finished logo, still; it only fades out. */
+.start-screen.is-reduced .start-o,
+.start-screen.is-reduced .start-letter,
+.start-screen.is-reduced .start-glow,
+.start-screen.is-reduced .start-sheen-band {
+  animation: none;
+}
+
+.start-screen.is-reduced .start-glow {
+  opacity: 1;
+}
+
+.start-screen.is-reduced .start-sheen {
+  display: none;
+}
+
+.start-screen.is-reduced .start-wordmark,
+.start-screen.is-reduced.is-leaving .start-wordmark {
+  transition: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poster,
+  .poster-frame,
+  .sidebar-item,
+  .hero-action,
+  .player-top,
+  .player-bottom,
+  .player-control {
+    transition: none;
+  }
+
+  /* Own rule: an unknown pseudo-element would drop the whole selector list. */
+  .player-video::-webkit-media-text-track-container {
+    transition: none;
+  }
+
+  .player-spinner {
+    animation-duration: 3s;
+  }
+
+  .hero-backdrop,
+  .hero-poster {
+    animation: none;
+  }
+
+  .poster-grid,
+  .row-strip {
+    scroll-behavior: auto;
+  }
+}
+
+/* Series */
+
+.poster-series .poster-frame {
+  box-shadow:
+    6px -6px 0 -2px #2a2a32,
+    12px -12px 0 -4px #1f1f25;
+  overflow: visible;
+}
+
+.poster-series .poster-frame img {
+  border-radius: 10px;
+}
+
+.screen-series {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.series-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.4;
+  filter: blur(40px) saturate(1.2);
+  transform: scale(1.2);
+}
+
+.screen-series::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(90deg, var(--bg) 0%, rgb(11 11 13 / 0.6) 60%, rgb(11 11 13 / 0.3) 100%),
+    linear-gradient(0deg, var(--bg) 20%, rgb(11 11 13 / 0) 70%);
+}
+
+.series-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.series-header {
+  display: flex;
+  align-items: flex-end;
+  gap: 48px;
+  padding: var(--safe-y) var(--safe-x) 0 56px;
+}
+
+.series-poster {
+  flex: none;
+  height: 330px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.7);
+}
+
+.screen-series[data-shape='wide'] .series-poster {
+  height: 280px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+}
+
+.series-info {
+  min-width: 0;
+}
+
+.series-title {
+  margin: 0;
+  font-size: 72px;
+  font-weight: 800;
+  line-height: 1.05;
+  text-shadow: 0 4px 24px rgb(0 0 0 / 0.6);
+}
+
+.series-info .hero-meta {
+  margin: 14px 0 26px;
+}
+
+.series-seasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 32px var(--safe-x) 4px 56px;
+}
+
+.series-season {
+  padding: 10px 26px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--muted);
+  font-size: 26px;
+  font-weight: 700;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 160ms var(--ease),
+    color 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+
+.series-season[aria-pressed='true'] {
+  color: var(--text);
+  background: rgb(255 255 255 / 0.2);
+}
+
+.series-season:focus {
+  color: #0b0b0d;
+  background: var(--text);
+  box-shadow: 0 0 0 6px var(--red);
+  transform: scale(1.06);
+}
+
+.series-episodes {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 20px var(--safe-x) var(--safe-y) 44px;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.series-episodes::-webkit-scrollbar {
+  display: none;
+}
+
+.series-episode {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  width: 100%;
+  max-width: 1200px;
+  padding: 12px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 160ms var(--ease);
+}
+
+.series-episode:focus {
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 0 0 6px var(--red);
+}
+
+.series-episode-thumb {
+  position: relative;
+  flex: none;
+  width: 272px;
+  height: 153px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1c1c22;
+}
+
+.series-episode-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.series-episode-watched {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  display: inline-flex;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.68);
+}
+
+.series-episode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.series-episode-label {
+  font-size: 32px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-episode-meta {
+  color: var(--muted);
+  font-size: 24px;
+  font-weight: 500;
+}
+
+/* Up next (end of an episode) */
+
+.player[data-upnext] .player-bottom {
+  visibility: hidden;
+}
+
+.player-upnext {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 48px;
+  padding: 0 var(--safe-x) 96px;
+  background: linear-gradient(
+    0deg,
+    rgb(0 0 0 / 0.9) 0%,
+    rgb(0 0 0 / 0.4) 55%,
+    rgb(0 0 0 / 0.2) 100%
+  );
+  animation: hero-in 300ms var(--ease);
+}
+
+.player-upnext-thumb {
+  width: 480px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.7);
+}
+
+.player-upnext-body {
+  max-width: 760px;
+}
+
+.player-upnext-kicker {
+  margin: 0;
+  color: var(--muted);
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.player-upnext-title {
+  margin: 10px 0 0;
+  font-size: 52px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.player-upnext-series {
+  margin: 8px 0 0;
+  color: #d4d4d8;
+  font-size: 30px;
+}
+
+.player-upnext .hero-actions {
+  margin-top: 32px;
+}

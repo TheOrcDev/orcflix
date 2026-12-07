@@ -1,0 +1,36 @@
+# OrcFlix backend for the LG TV app (systemd *user* unit template; not installed by default).
+#
+# Install (as the user who owns the checkout, no sudo):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/orcflix-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now orcflix-server
+#   loginctl enable-linger "$USER"   # optional: keep it running when nobody is logged in (needs sudo once)
+# Logs: journalctl --user -u orcflix-server -f
+#
+# It reads server/.env (MEDIA_SOURCE, MEDIA_ROOT, Drive settings, ...) like `bun run start:prod`.
+# Adjust WorkingDirectory if the repo lives somewhere other than ~/orcflix.
+
+[Unit]
+Description=OrcFlix backend (Bun + Hono) for the LG TV app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/orcflix/server
+# Bun from ~/.bun/bin (its installer) or mise shims; ffmpeg/ffprobe from /usr/bin.
+Environment=PATH=%h/.bun/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
+Environment=NODE_ENV=production
+# Listen on the LAN so the TV can reach it (overrides HOST in server/.env).
+Environment=HOST=0.0.0.0
+Environment=PORT=3001
+ExecStart=/usr/bin/env bun src/index.ts
+Restart=on-failure
+RestartSec=5
+# SIGTERM: the server stops live ffmpeg transcodes before exiting.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

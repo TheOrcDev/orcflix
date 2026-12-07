@@ -1,0 +1,16 @@
+{
+  "id": "dev.orcdev.orcflix",
+  "version": "1.0.0",
+  "vendor": "OrcDev",
+  "type": "web",
+  "main": "index.html",
+  "title": "OrcFlix",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "splashBackground": "splash.png",
+  "bgColor": "#141414",
+  "iconColor": "#000000",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredACG": []
+}

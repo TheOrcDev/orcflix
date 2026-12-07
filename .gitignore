@@ -1,0 +1,25 @@
+node_modules/
+dist/
+build/
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+token*.json
+.data/
+*.log
+
+# env examples are committed (placeholders only)
+!.env.example
+# local tooling
+coverage/
+*.tsbuildinfo
+
+# client TV build output (bun run webos:build stages into webos/dist)
+dist-webos/
+
+# Your own category settings (seeded into the database with db:seed); never committed
+server/categories.local.json
+# Optional local intro sound for the start screen (see docs/webos.md); never committed
+client/src/assets/local/

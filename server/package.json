@@ -1,0 +1,32 @@
+{
+  "name": "@orcflix/server",
+  "private": true,
+  "type": "module",
+  "description": "OrcFlix backend (Bun + Hono). Import `type AppType` from here for Hono RPC.",
+  "types": "./dist/types/rpc.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/rpc.d.ts"
+    }
+  },
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "start:prod": "NODE_ENV=production HOST=0.0.0.0 bun src/index.ts",
+    "build": "tsc -b && tsc -p tsconfig.test.json",
+    "test": "bun test",
+    "seed:media": "bun src/dev/seed-media.ts",
+    "drive:auth": "bun src/drive/auth-cli.ts",
+    "db:migrate": "bun src/db/cli.ts migrate",
+    "db:seed": "bun src/db/cli.ts seed"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "@orcflix/shared": "workspace:*",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "~6.0.3"
+  }
+}

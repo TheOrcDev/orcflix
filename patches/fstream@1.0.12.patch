@@ -1,0 +1,19 @@
+diff --git a/lib/writer.js b/lib/writer.js
+index 3f10547820fad9bc4410133e04908612ab723193..0e7c931a51b89b4f361a61254b9770f12f561060 100644
+--- a/lib/writer.js
++++ b/lib/writer.js
+@@ -3,7 +3,13 @@ module.exports = Writer
+ var fs = require('graceful-fs')
+ var inherits = require('inherits')
+ var rimraf = require('rimraf')
+-var mkdir = require('mkdirp')
++var mkdirp = require('mkdirp')
++// mkdirp >= 1 exports an object with a promise API; fstream was written for 0.5's
++// mkdir(path, mode, cb). Bun resolves fstream's `mkdirp >=0.5` to 3.x (npm uses the
++// @webos-tools/cli shrinkwrap), so adapt it here.
++var mkdir = typeof mkdirp === 'function' ? mkdirp : function (p, mode, cb) {
++  mkdirp.mkdirp(p, { mode: mode }).then(function (made) { cb(null, made) }, cb)
++}
+ var path = require('path')
+ var umask = process.platform === 'win32' ? 0 : process.umask()
+ var getType = require('./get-type.js')

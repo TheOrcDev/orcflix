@@ -1,0 +1,40 @@
+{
+  "name": "orcflix",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client",
+    "webos"
+  ],
+  "scripts": {
+    "dev": "bun run --parallel --filter @orcflix/server --filter @orcflix/client dev",
+    "dev:client": "bun run --filter @orcflix/client dev",
+    "build": "bun run --filter '*' build",
+    "test": "bun run --filter '*' test",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "start:prod": "bun run --cwd server start:prod",
+    "webos:build": "bun run --cwd webos package",
+    "webos:setup": "bun run --cwd webos setup",
+    "webos:install": "bun run --cwd webos install-app",
+    "webos:inspect": "bun run --cwd webos inspect",
+    "webos:launch": "bun run --cwd webos inspect launch",
+    "webos:close": "bun run --cwd webos inspect close",
+    "webos:uninstall": "bun run --cwd webos inspect uninstall"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "patchedDependencies": {
+    "fstream@1.0.12": "patches/fstream@1.0.12.patch"
+  }
+}

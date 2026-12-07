@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <!-- webOS launch splash = the first frame of the in-app start screen (StartScreen.tsx):
+       the logo's "O" (from client/src/assets/orcflix-logo.svg) alone, centred, on the logo's
+       #141414. The wordmark there is 1040px wide (1.625x) and the "O" starts at 1.5x of that,
+       so here it is 2.4375x around its centre (80.5, 121.63). Keep the two in step. -->
+  <defs>
+    <filter id="shadow" x="-15%" y="-30%" width="130%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3"/>
+      <feOffset dy="5"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="#141414"/>
+  <g transform="translate(960 540) scale(2.4375) translate(-80.5 -121.63)">
+    <path fill="#E50914" fill-rule="evenodd" filter="url(#shadow)" d="M 62.5 32 L 98.5 32 C 113.5 32 120.5 41.59 120.5 55.98 L 120.5 180.66 C 120.5 196.97 113.5 205.19 98.5 206.42 L 62.5 209.73 C 47.5 211.26 40.5 204 40.5 187 L 40.5 57 C 40.5 42 47.5 32 62.5 32 Z M 69.5 55.61 C 66.5 55.65 64.5 57.64 64.5 61.59 L 64.5 179.95 C 64.5 183.89 66.5 185.69 69.5 185.44 L 91.5 183.69 C 94.5 183.46 96.5 181.37 96.5 177.49 L 96.5 61.1 C 96.5 57.22 94.5 55.3 91.5 55.34 Z"/>
+  </g>
+</svg>

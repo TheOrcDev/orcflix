@@ -1,0 +1,5 @@
+[test]
+# Tests render real JPEGs with ffmpeg; give hooks and tests room.
+timeout = 60000
+# No real database in tests (see src/test-env.ts).
+preload = ["./src/test-env.ts"]
