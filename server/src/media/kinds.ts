@@ -1,10 +1,38 @@
 import type { MediaKind } from '@orcflix/shared';
 
-export const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'avi', 'webm']);
-// heic/heif: ffmpeg's mov demuxer reads HEIF stills; if a file fails, its poster 500s.
-export const PHOTO_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']);
+/**
+ * Every video format the scan picks up (local and Drive), with the Content-Type /stream
+ * serves it as. Whether a file plays as is or goes through ffmpeg is decided from its probe
+ * (playbackFor in probe.ts), not here: 3GP (H.263/AMR phone clips) and MPEG program
+ * streams (.mpg/.mpeg: MPEG-1/2 video with MP2 audio) always transcode.
+ */
+export const VIDEO_TYPES: Readonly<Record<string, string>> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  webm: 'video/webm',
+  avi: 'video/x-msvideo',
+  '3gp': 'video/3gpp',
+  '3g2': 'video/3gpp2',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
+};
 
-function extension(name: string): string {
+/** heic/heif: ffmpeg's mov demuxer reads HEIF stills; if a file fails, its poster 500s. */
+export const PHOTO_TYPES: Readonly<Record<string, string>> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+};
+
+export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(Object.keys(VIDEO_TYPES));
+export const PHOTO_EXTENSIONS: ReadonlySet<string> = new Set(Object.keys(PHOTO_TYPES));
+
+export function extension(name: string): string {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }

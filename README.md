@@ -41,6 +41,7 @@ OrcFlix turns a folder of videos into a Netflix-style app for the living room. P
 - **D-pad remote navigation**: arrows, OK and Back everywhere, built on [UI SDK](https://ui-sdk.dev) roving focus and virtualized lists, laid out on a 1920x1080 stage that scales to any screen.
 - **Subtitles**: `.srt`/`.vtt`/`.sub` next to the video, converted to WebVTT (also MicroDVD, told by content, and legacy Windows-1250/1252 files), with the language detected from the text when the file name doesn't say; your last language is remembered.
 - **Plays (almost) anything**: the player checks the TV's real codec support and falls back from the file to a **remux** (copy the video, convert the audio) to a full **transcode** with ffmpeg, remembering what worked.
+- **Supported formats**: videos `.mp4`, `.m4v`, `.mov`, `.mkv`, `.webm`, `.avi`, plus old phone and camera clips in `.3gp`/`.3g2` (H.263 + AMR) and `.mpg`/`.mpeg` (MPEG-1/2 + MP2), which always go through the ffmpeg transcode; photos `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.heif`. The list lives in `server/src/media/kinds.ts`.
 - **Built for slow links**: a stream cache keeps the start, end and resume point of every Drive video on disk, an optional media cache keeps whole copies on the server's SSD, and high-bitrate clips (e.g. 60 Mbit/s GoPro footage) get 1080p H.264 **TV versions** that fit over Wi-Fi.
 - **Animated start screen** with the ORCFLIX logo.
 - **LG webOS app**: packaged as an `.ipk` and installed over the network with LG's Developer Mode.

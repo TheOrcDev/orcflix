@@ -7,6 +7,7 @@ import { buildApp, type OrcflixApp } from './app.js';
 import { loadConfig } from './config.js';
 import { writeFakeLibrary } from './dev/fake-media.js';
 import { run } from './media/ffmpeg.js';
+import { kindOf } from './media/kinds.js';
 import { normalizeContainer, playbackFor } from './media/probe.js';
 import { parseRange } from './media/range.js';
 
@@ -29,6 +30,9 @@ beforeAll(async () => {
       { rel: 'Movies/Tape.avi', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 2 },
       { rel: 'Movies/Web.webm', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 3 },
       { rel: 'Movies/Matroska.mkv', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 4 },
+      { rel: 'Movies/Phone.3gp', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 5 },
+      { rel: 'Movies/Camcorder.mpg', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 6 },
+      { rel: 'Movies/Dvd.MPEG', kind: 'video', pattern: 'testsrc', seconds: 2, ageDays: 7 },
     ],
     { width: 160, height: 90 },
   );
@@ -186,6 +190,10 @@ describe('playback decision', () => {
     expect(playbackFor(info('mkv', 'h264', 'dts'))).toBe('transcode');
     expect(playbackFor(info('mp4', 'av1', 'aac'))).toBe('transcode');
     expect(playbackFor(info('avi', 'h264', 'aac'))).toBe('transcode');
+    expect(playbackFor(info('3gp', 'h263', 'amr_nb'))).toBe('transcode');
+    expect(playbackFor(info('3gp', 'h264', 'aac'))).toBe('transcode'); // remuxed by the player
+    expect(playbackFor(info('mpeg', 'mpeg1video', 'mp2'))).toBe('transcode');
+    expect(playbackFor(info('mpeg', 'mpeg2video', 'mp2'))).toBe('transcode');
     expect(playbackFor(null)).toBe('transcode');
     expect(playbackFor({})).toBe('transcode');
   });
@@ -227,7 +235,10 @@ describe('playback decision', () => {
 
   it('normalizes ffprobe format names', () => {
     expect(normalizeContainer('mov,mp4,m4a,3gp,3g2,mj2', 'A.M4V')).toBe('m4v');
-    expect(normalizeContainer('mov,mp4,m4a,3gp,3g2,mj2', 'a.3gp')).toBe('mp4');
+    expect(normalizeContainer('mov,mp4,m4a,3gp,3g2,mj2', 'a.3gp')).toBe('3gp');
+    expect(normalizeContainer('mov,mp4,m4a,3gp,3g2,mj2', 'a.3G2')).toBe('3g2');
+    expect(normalizeContainer('mov,mp4,m4a,3gp,3g2,mj2', 'a.bin')).toBe('mp4');
+    expect(normalizeContainer('mpeg', 'a.mpg')).toBe('mpeg');
     expect(normalizeContainer('matroska,webm', 'a.mkv')).toBe('mkv');
     expect(normalizeContainer('matroska,webm', 'a.webm')).toBe('webm');
     expect(normalizeContainer('avi', 'a.avi')).toBe('avi');
@@ -265,5 +276,57 @@ describe('playback decision', () => {
     const head = (id: string) => req(`/api/items/${id}/stream`, { method: 'HEAD' });
     expect((await head(tape.id)).headers.get('content-type')).toBe('video/x-msvideo');
     expect((await head(web.id)).headers.get('content-type')).toBe('video/webm');
+  });
+});
+
+describe('old phone and camera formats (.3gp, .mpg, .mpeg)', () => {
+  const byTitle = () => Object.fromEntries(items.map((i) => [i.title, i]));
+
+  it('picks up .3gp/.3g2/.mpg/.mpeg as videos (any case), not .vob', () => {
+    for (const name of ['a.3gp', 'a.3G2', 'a.mpg', 'a.MPEG']) expect(kindOf(name)).toBe('video');
+    expect(kindOf('VTS_01_1.VOB')).toBeNull();
+  });
+
+  it('lists, probes and sends them to /transcode', () => {
+    const { Phone, Camcorder, Dvd } = byTitle();
+    expect(Phone).toMatchObject({
+      playback: 'transcode',
+      container: '3gp',
+      videoCodec: 'h263',
+      audioCodec: 'amr_nb',
+    });
+    expect(Camcorder).toMatchObject({
+      playback: 'transcode',
+      container: 'mpeg',
+      videoCodec: 'mpeg1video',
+      audioCodec: 'mp2',
+    });
+    expect(Dvd).toMatchObject({
+      playback: 'transcode',
+      container: 'mpeg',
+      videoCodec: 'mpeg2video',
+      audioCodec: 'mp2',
+    });
+    for (const item of [Phone, Camcorder, Dvd]) expect(item.durationSec).toBeCloseTo(2, 0);
+  });
+
+  it('serves them with their content types', async () => {
+    const { Phone, Camcorder, Dvd } = byTitle();
+    const type = async (id: string) =>
+      (await req(`/api/items/${id}/stream`, { method: 'HEAD' })).headers.get('content-type');
+    expect(await type(Phone.id)).toBe('video/3gpp');
+    expect(await type(Camcorder.id)).toBe('video/mpeg');
+    expect(await type(Dvd.id)).toBe('video/mpeg');
+  });
+
+  it('grabs a poster frame from each', async () => {
+    const { Phone, Camcorder, Dvd } = byTitle();
+    for (const item of [Phone, Camcorder, Dvd]) {
+      const res = await req(item.posterUrl!);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/jpeg');
+      const jpeg = Buffer.from(await res.arrayBuffer());
+      expect(jpeg.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    }
   });
 });

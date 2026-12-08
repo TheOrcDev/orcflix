@@ -1,3 +1,5 @@
+import { PHOTO_TYPES, VIDEO_TYPES, extension } from './kinds.js';
+
 /** Inclusive byte range, as in HTTP Range / Content-Range. */
 export interface ByteRange {
   start: number;
@@ -33,25 +35,10 @@ export function parseRange(
   return { start, end: Math.min(end, size - 1) };
 }
 
-const VIDEO_TYPES: Record<string, string> = {
-  mp4: 'video/mp4',
-  m4v: 'video/mp4',
-  mov: 'video/quicktime',
-  mkv: 'video/x-matroska',
-  webm: 'video/webm',
-  avi: 'video/x-msvideo',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  heic: 'image/heic',
-  heif: 'image/heif',
-};
-
-/** Content-Type for a media file name (by extension). */
+/** Content-Type for a media file name (by extension, from the tables in kinds.ts). */
 export function contentTypeFor(name: string): string {
-  const dot = name.lastIndexOf('.');
-  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
-  return VIDEO_TYPES[ext] ?? 'application/octet-stream';
+  const ext = extension(name);
+  return VIDEO_TYPES[ext] ?? PHOTO_TYPES[ext] ?? 'application/octet-stream';
 }
 
 /** Strong ETag from the source's content version. */

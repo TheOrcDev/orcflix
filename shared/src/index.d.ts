@@ -49,7 +49,7 @@ export interface MediaItem {
    * 'transcode': play `/api/items/<id>/transcode?start=<sec>` (live fMP4; seek by restarting).
    */
   playback?: Playback;
-  /** Videos only, from ffprobe: 'mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', ... */
+  /** Videos only, from ffprobe: 'mp4', 'm4v', 'mov', '3gp', 'mkv', 'webm', 'avi', 'mpeg', ... */
   container?: string;
   /** Videos only, ffprobe codec name: 'h264', 'hevc', 'vp9', 'mpeg4', ... */
   videoCodec?: string;

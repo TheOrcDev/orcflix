@@ -202,6 +202,28 @@ export const DEV_LIBRARY: FakeFile[] = [
     ageDays: 60,
   },
   { rel: 'GoProVideos/2024 Hike/Summit.jpg', kind: 'photo', pattern: 'mandelbrot', ageDays: 60 },
+  // Old phone and camcorder clips (H.263/AMR, MPEG-1/2 + MP2): always transcoded.
+  {
+    rel: 'Home Videos/Phone_Clip_2006.3gp',
+    kind: 'video',
+    pattern: 'testsrc2',
+    seconds: 8,
+    ageDays: 90,
+  },
+  {
+    rel: 'Home Videos/Camcorder_Tape_2003.mpg',
+    kind: 'video',
+    pattern: 'smptebars',
+    seconds: 8,
+    ageDays: 120,
+  },
+  {
+    rel: 'Home Videos/Birthday_Party.mpeg',
+    kind: 'video',
+    pattern: 'testsrc',
+    seconds: 8,
+    ageDays: 100,
+  },
   { rel: 'Photos/Sunset_at_the_Lake.jpg', kind: 'photo', pattern: 'testsrc2', ageDays: 6 },
   { rel: 'Photos/Orc_Portrait.png', kind: 'photo', pattern: 'smptebars', ageDays: 8 },
   { rel: 'Photos/2024/Mountain.Lake.jpeg', kind: 'photo', pattern: 'mandelbrot', ageDays: 30 },
@@ -224,6 +246,18 @@ function codecArgs(ext: string): string[] {
       ];
     case 'avi':
       return ['-c:v', 'mpeg4', '-q:v', '8', '-c:a', 'mp3'];
+    case '3gp':
+      // An old phone clip: H.263 (QCIF, one of its few allowed sizes) with AMR-NB audio.
+      return [
+        ...['-c:v', 'h263', '-s', '176x144', '-r', '15', '-q:v', '8'],
+        ...['-c:a', 'libopencore_amrnb', '-ar', '8000', '-ac', '1', '-b:a', '12.2k'],
+      ];
+    case 'mpg':
+      // A camera/VCD-era MPEG-1 program stream with MP2 audio.
+      return ['-c:v', 'mpeg1video', '-q:v', '6', '-c:a', 'mp2', '-b:a', '128k'];
+    case 'mpeg':
+      // MPEG-2 video with MP2 audio in a DVD-style program stream.
+      return ['-c:v', 'mpeg2video', '-q:v', '6', '-c:a', 'mp2', '-b:a', '128k', '-f', 'vob'];
     default:
       return [
         '-c:v',

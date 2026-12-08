@@ -16,6 +16,7 @@ let long: MediaItem;
 let camera: MediaItem;
 let surround: MediaItem;
 let hevc: MediaItem;
+let items: MediaItem[];
 let longPath: string;
 
 const req = (url: string, init?: RequestInit) => app.app.request(url, init);
@@ -63,6 +64,8 @@ beforeAll(async () => {
     [
       { rel: 'Movies/Tape.avi', kind: 'video', pattern: 'testsrc', seconds: 4, ageDays: 1 },
       { rel: 'Movies/Long.webm', kind: 'video', pattern: 'testsrc2', seconds: 60, ageDays: 2 },
+      { rel: 'Movies/Phone.3gp', kind: 'video', pattern: 'testsrc', seconds: 3, ageDays: 3 },
+      { rel: 'Movies/Camcorder.mpg', kind: 'video', pattern: 'testsrc', seconds: 3, ageDays: 4 },
     ],
     { width: 320, height: 180 },
   );
@@ -96,7 +99,7 @@ beforeAll(async () => {
   app = buildApp(loadConfig({ MEDIA_ROOT: media, DATA_DIR: path.join(root, 'data') }), {
     overrides: {},
   });
-  const items = (await (await req('/api/categories/movies/items')).json()) as MediaItem[];
+  items = (await (await req('/api/categories/movies/items')).json()) as MediaItem[];
   tape = items.find((i) => i.title === 'Tape')!;
   long = items.find((i) => i.title === 'Long')!;
   camera = items.find((i) => i.title === 'Camera')!;
@@ -125,6 +128,23 @@ describe('GET /api/items/:id/transcode', () => {
     expect(audio?.codec_name).toBe('aac');
     expect(Number(info.format.duration)).toBeCloseTo(4, 0);
     await waitFor(() => app.transcoder.running.size === 0);
+    expect(app.transcoder.slots.active).toBe(0);
+  });
+
+  it('turns H.263/AMR (.3gp) and MPEG-1/MP2 (.mpg) into H.264 + AAC', async () => {
+    for (const title of ['Phone', 'Camcorder']) {
+      const item = items.find((i) => i.title === title)!;
+      expect(item.playback).toBe('transcode');
+      const res = await req(`/api/items/${item.id}/transcode`);
+      expect(res.status).toBe(200);
+      const info = await probe(Buffer.from(await res.arrayBuffer()));
+      const video = info.streams.find((s) => s.codec_type === 'video');
+      const audio = info.streams.find((s) => s.codec_type === 'audio');
+      expect(video).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p' });
+      expect(audio?.codec_name).toBe('aac');
+      expect(Number(info.format.duration)).toBeCloseTo(3, 0);
+      await waitFor(() => app.transcoder.running.size === 0);
+    }
     expect(app.transcoder.slots.active).toBe(0);
   });
 

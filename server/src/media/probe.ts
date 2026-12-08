@@ -1,10 +1,14 @@
 import type { Playback } from '@orcflix/shared';
 import { run, type FfmpegTools } from './ffmpeg.js';
+import { extension } from './kinds.js';
 
 /** What ffprobe tells us about a video file (cached per file version). */
 export interface ProbeInfo {
   durationSec?: number;
-  /** Normalized: 'mp4' | 'm4v' | 'mov' | 'mkv' | 'webm' | 'avi' | ffprobe's first format name. */
+  /**
+   * Normalized: 'mp4' | 'm4v' | 'mov' | '3gp' | '3g2' | 'mkv' | 'webm' | 'avi' | ffprobe's
+   * first format name ('mpeg' for .mpg/.mpeg).
+   */
   container?: string;
   /** ffprobe codec_name of the first real video stream (cover art ignored), e.g. 'h264', 'hevc'. */
   videoCodec?: string;
@@ -34,11 +38,6 @@ interface FfprobeJson {
   format?: { format_name?: string; duration?: string };
 }
 
-function extension(name: string): string {
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-}
-
 /** ffprobe's format_name ('mov,mp4,m4a,3gp,3g2,mj2', 'matroska,webm') + the file name -> one name. */
 export function normalizeContainer(
   formatName: string | undefined,
@@ -48,9 +47,12 @@ export function normalizeContainer(
   const formats = formatName.split(',');
   const ext = extension(fileName);
   if (formats.includes('mov') || formats.includes('mp4')) {
-    return ['mp4', 'm4v', 'mov'].includes(ext) ? ext : 'mp4';
+    // A .3gp/.3g2 stays itself (not 'mp4'): the TV isn't sent the raw file, even with H.264
+    // in it; the player remuxes or transcodes it.
+    return ['mp4', 'm4v', 'mov', '3gp', '3g2'].includes(ext) ? ext : 'mp4';
   }
   if (formats.includes('matroska')) return ext === 'webm' ? 'webm' : 'mkv';
+  // .mpg/.mpeg (MPEG-1/2 program stream) is ffprobe's 'mpeg'.
   return formats[0];
 }
 
