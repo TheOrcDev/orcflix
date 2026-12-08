@@ -282,10 +282,6 @@ html[data-playing] .tv {
   object-fit: cover;
 }
 
-.home-row[data-mixed] .poster-frame img {
-  object-fit: contain;
-}
-
 .poster-badge {
   position: absolute;
   left: 10px;
@@ -358,7 +354,7 @@ html[data-playing] .tv {
 .poster:focus {
   position: relative;
   z-index: 1;
-  transform: scale(1.1);
+  transform: scale(var(--focus-scale, 1.1));
 }
 
 .poster:focus .poster-frame {

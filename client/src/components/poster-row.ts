@@ -5,8 +5,9 @@ export type RowDirection = 'up' | 'down';
 
 export type PosterRowOptions = {
   ids?: readonly string[];
-  pitch?: number;
-  width?: number;
+  // Each poster's width, in the order of `ids` (rows can mix tall and wide posters).
+  widths?: readonly number[];
+  gap?: number;
   inset?: number;
   defaultFocused?: string;
   onActivate?: (id: string) => void;
@@ -17,13 +18,14 @@ export type PosterRowOptions = {
 
 // One horizontal strip of posters: Left/Right move inside it, Left from the first poster exits
 // to the sidebar, Up/Down leave the row with the focused poster's x so the next row can line up.
-// Posters are virtualized sideways and sit `inset` px in from the strip's left edge.
+// Posters are virtualized sideways and sit `inset` px in from the strip's left edge. Up/Down
+// land on the poster whose center is nearest that x, whatever the posters' widths.
 export const posterRow = definePrimitive({
   name: 'poster-row',
   options: {
     ids: 'value',
-    pitch: 'number',
-    width: 'number',
+    widths: 'value',
+    gap: 'number',
     inset: 'number',
     defaultFocused: 'string',
     onActivate: 'callback',
@@ -37,11 +39,27 @@ export const posterRow = definePrimitive({
   }),
   api: (context) => {
     const ids = () => context.options().ids ?? [];
-    const pitch = () => context.options().pitch ?? 300;
-    const firstCenter = () =>
-      (context.options().inset ?? 0) +
-      (context.options().width ?? pitch()) / 2 -
-      (scroller?.scrollLeft ?? 0);
+    const gap = () => context.options().gap ?? 0;
+    const widthOf = (index: number) => {
+      const widths = context.options().widths ?? [];
+      return widths[index] ?? widths.at(-1) ?? 300;
+    };
+    // Where each poster starts along the strip (before `inset`), cached per widths and gap.
+    let startCache: { widths?: readonly number[]; gap: number; starts: number[] } | null = null;
+    const startOf = (index: number) => {
+      const { widths } = context.options();
+      let cache = startCache;
+      if (!cache || cache.widths !== widths || cache.gap !== gap()) {
+        const starts: number[] = [];
+        let at = 0;
+        for (let i = 0; i < ids().length; i++) {
+          starts.push(at);
+          at += widthOf(i) + gap();
+        }
+        cache = startCache = { widths, gap: gap(), starts };
+      }
+      return cache.starts[index] ?? 0;
+    };
     let indexCache: { ids: readonly string[]; map: Map<string, number> } | null = null;
     const indexOf = (key: string | null): number => {
       if (key === null) return -1;
@@ -54,7 +72,7 @@ export const posterRow = definePrimitive({
 
     const virtual = createVirtualizer({
       count: () => ids().length,
-      estimate: pitch,
+      estimate: (index) => widthOf(index) + gap(),
       key: (index) => ids()[index] ?? String(index),
       horizontal: true,
       overscan: 3,
@@ -72,10 +90,18 @@ export const posterRow = definePrimitive({
         virtual.scrollToIndex(index, { align: 'center', behavior: 'instant' });
       }
     };
-    const xOf = (index: number) => firstCenter() + index * pitch();
+    // A poster's center, in px from the strip's visible left edge.
+    const xOf = (index: number) =>
+      (context.options().inset ?? 0) +
+      startOf(index) +
+      widthOf(index) / 2 -
+      (scroller?.scrollLeft ?? 0);
+    // Centers grow left to right, so walk right while the next one is nearer.
     const indexAt = (x: number) => {
-      const index = Math.round((x - firstCenter()) / pitch());
-      return Math.max(0, Math.min(index, ids().length - 1));
+      const end = ids().length - 1;
+      let index = 0;
+      while (index < end && Math.abs(xOf(index + 1) - x) < Math.abs(xOf(index) - x)) index++;
+      return index;
     };
 
     const roving = createRovingFocus(context, {

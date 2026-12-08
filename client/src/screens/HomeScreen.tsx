@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryTile, MediaItem } from '@orcflix/shared';
 import { Hero, type HeroAction, type HeroApi } from '../components/Hero';
+import { tileShape } from '../components/layout';
 import { PosterRow, type PosterRowApi } from '../components/PosterRow';
 import type { RowDirection } from '../components/poster-row';
 import { useHomeData } from '../data/resources';
@@ -157,11 +158,7 @@ export function HomeScreen({ version, onActivate }: HomeScreenProps) {
       <Hero
         item={hero}
         // Episodes have 16:9 frames, whatever their category's shape.
-        shape={
-          hero.kind !== 'series' && hero.episode
-            ? 'wide'
-            : (featuredCategory?.posterShape ?? 'wide')
-        }
+        shape={tileShape(hero, featuredCategory?.posterShape)}
         categoryLabel={featuredCategory?.label}
         positionSec={positions.get(hero.id)}
         register={registerHero}

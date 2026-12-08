@@ -104,6 +104,7 @@ function buildItems(category: MockCategory): MediaItem[] {
       title,
       kind: video ? 'video' : 'photo',
       posterUrl: mockPoster(id, title, category.posterShape),
+      posterShape: category.posterShape,
       durationSec: video ? 60 + ((i * 97) % 7200) : undefined,
       sizeBytes: (50 + ((i * 131) % 4000)) * 1024 * 1024,
       addedAt: new Date(newest - i * 36e5 * 7).toISOString(),

@@ -483,6 +483,7 @@ describe('series', () => {
     expect(orc.posterUrl).toMatch(
       new RegExp(`^/api/items/${orc.id}/poster\\?shape=tall&v=\\d+\\.[0-9a-f]{12}$`),
     );
+    expect(orc.posterShape).toBe('tall');
     const res = await get(orc.posterUrl);
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
@@ -495,6 +496,7 @@ describe('series', () => {
     // Episodes get 16:9 frames.
     const [episode] = await items('shows');
     expect(episode.posterUrl).toContain('shape=wide');
+    expect(episode.posterShape).toBe('wide');
     expect(await jpegSize(await bytes(await get(episode.posterUrl)))).toEqual({
       width: 640,
       height: 360,
@@ -714,6 +716,8 @@ describe('GET /api/items/:id/poster', () => {
     const pirate = (await items('movies', tall)).find((item) => item.title === 'Pirate Cove')!;
     const wide = await byTitle('movies', 'Pirate Cove');
     expect(pirate.posterUrl).not.toBe(wide.posterUrl);
+    expect(pirate.posterShape).toBe('tall');
+    expect(wide.posterShape).toBe('wide');
 
     const image = await bytes(await get(pirate.posterUrl, tall));
     expect(await jpegSize(image)).toEqual({ width: 400, height: 600 });

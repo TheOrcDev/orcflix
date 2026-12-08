@@ -238,6 +238,7 @@ function buildSeries(
       title: planned.title,
       ...(planned.year === undefined ? {} : { year: planned.year }),
       posterUrl: posterUrlFor(posterEntry, shape),
+      posterShape: shape,
       addedAt,
       seasonCount: seasons.length,
       episodeCount: entries.length,
@@ -543,7 +544,8 @@ export class Catalog {
           }
           // Episodes are listed under a series as 16:9 frames, whatever the category's shape.
           if (plan.episode) entry.posterShape = 'wide';
-          item.posterUrl = posterUrlFor(entry, entry.posterShape ?? config.posterShape);
+          item.posterShape = entry.posterShape ?? config.posterShape;
+          item.posterUrl = posterUrlFor(entry, item.posterShape);
           const untagged =
             plan.kind === 'video' ? plan.subtitles.filter((m) => m.lang === 'und') : [];
           if (untagged.length) {

@@ -1,8 +1,8 @@
-import { memo, useEffect, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from 'react';
 import type { LibraryTile } from '@orcflix/shared';
 import { usePart, usePrimitive, type PrimitiveHandle } from '@ui-sdk/react/primitive';
 import type { HomeRow } from '../screens/home-rows';
-import { ROW_INSET, rowPosterSize } from './layout';
+import { focusScale, ROW_GAP_X, ROW_INSET, rowTileSizes } from './layout';
 import { posterRow, type RowDirection } from './poster-row';
 
 export type PosterRowApi = PrimitiveHandle<typeof posterRow>['api'];
@@ -28,11 +28,11 @@ export const PosterRow = memo(function PosterRow({
 }: PosterRowProps) {
   const ids = useMemo(() => row.items.map((item) => item.id), [row.items]);
   const byId = useMemo(() => new Map(row.items.map((item) => [item.id, item])), [row.items]);
-  const size = rowPosterSize(row.shape);
+  const sizes = useMemo(() => rowTileSizes(row.shapes), [row.shapes]);
   const handle = usePrimitive(posterRow, {
     ids,
-    pitch: size.pitch,
-    width: size.width,
+    widths: sizes.widths,
+    gap: ROW_GAP_X,
     inset: ROW_INSET,
     defaultFocused,
     onActivate: (id) => {
@@ -49,11 +49,16 @@ export const PosterRow = memo(function PosterRow({
   const { virtual } = handle.api;
   const cells = useSyncExternalStore(virtual.subscribe, virtual.items, virtual.items);
   useEffect(() => register(row.id, handle.api), [register, row.id, handle.api]);
+  // The virtualizer keeps its layout while the count stays the same: lay it out again when the
+  // posters' widths change (a reload with other items or shapes).
+  const laidOut = useRef(sizes.widths);
+  useEffect(() => {
+    if (laidOut.current === sizes.widths) return;
+    laidOut.current = sizes.widths;
+    virtual.refresh();
+  }, [virtual, sizes.widths]);
 
-  const style = {
-    '--poster-width': `${size.width}px`,
-    '--poster-height': `${size.height}px`,
-  } as CSSProperties;
+  const style = { '--poster-height': `${sizes.height}px` } as CSSProperties;
   const titleId = `home-row-${row.id}`;
 
   return (
@@ -81,7 +86,14 @@ export const PosterRow = memo(function PosterRow({
                   <div
                     key={cell.key}
                     className="row-cell"
-                    style={{ transform: `translateX(${ROW_INSET + cell.start}px)` }}
+                    data-shape={row.shapes[cell.index]}
+                    style={
+                      {
+                        transform: `translateX(${ROW_INSET + cell.start}px)`,
+                        '--poster-width': `${sizes.widths[cell.index]}px`,
+                        '--focus-scale': focusScale(sizes.widths[cell.index]),
+                      } as CSSProperties
+                    }
                   >
                     <RowPoster item={item} progress={row.progress?.get(item.id)} />
                   </div>

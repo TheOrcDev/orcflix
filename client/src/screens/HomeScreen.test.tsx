@@ -69,6 +69,12 @@ const rowOf = (el: Element) => el.closest('.home-row')?.getAttribute('data-row')
 const video = () => document.querySelector('video')!;
 const position = () => screen.getByTestId('player-position').textContent;
 const rowEl = (id: string) => document.querySelector(`[data-row="${id}"]`) as HTMLElement;
+// [shape, width] of each rendered tile in a row.
+const cellSizes = (id: string) =>
+  [...rowEl(id).querySelectorAll<HTMLElement>('.row-cell')].map((cell) => [
+    cell.dataset.shape,
+    cell.style.getPropertyValue('--poster-width'),
+  ]);
 const heroTitle = () =>
   within(screen.getByRole('region', { name: 'Featured' })).getByRole('heading');
 
@@ -215,7 +221,7 @@ describe('Home screen', () => {
     expect(position()).toBe('0:00');
   });
 
-  it('keeps mixed rows wide while the hero follows the focused item’s category shape', async () => {
+  it('sizes each tile by its own shape at one row height, and the hero follows it', async () => {
     const movie = byCategory.get('movies')![2];
     const clip = byCategory.get('gopro')![1];
     const user = await renderHome([
@@ -225,14 +231,88 @@ describe('Home screen', () => {
     const hero = screen.getByRole('region', { name: 'Featured' });
     expect(hero.getAttribute('data-shape')).toBe('tall');
     expect(hero.querySelector('.hero-poster')?.getAttribute('src')).toBe(movie.posterUrl);
-    expect(rowEl('continue').style.getPropertyValue('--poster-width')).toBe('320px');
-    expect(rowEl('continue').hasAttribute('data-mixed')).toBe(true);
-    expect(rowEl('recent').hasAttribute('data-mixed')).toBe(true);
+    // A tall poster sets the row's height; the wide clip grows to it, at 16:9.
+    expect(rowEl('continue').style.getPropertyValue('--poster-height')).toBe('264px');
+    expect(cellSizes('continue')).toEqual([
+      ['tall', '176px'],
+      ['wide', '469px'],
+    ]);
+    expect(rowEl('recent').style.getPropertyValue('--poster-height')).toBe('264px');
+    expect(cellSizes('recent')).toEqual([
+      ['wide', '469px'],
+      ['tall', '176px'],
+    ]);
+    // Rows of one shape look like before.
     expect(rowEl('category-movies').style.getPropertyValue('--poster-height')).toBe('264px');
+    expect(cellSizes('category-movies')[0]).toEqual(['tall', '176px']);
+    expect(rowEl('category-gopro').style.getPropertyValue('--poster-height')).toBe('180px');
+    expect(cellSizes('category-gopro')[0]).toEqual(['wide', '320px']);
     await enterRows(user);
     await user.keyboard('{ArrowRight}');
     await waitFor(() => expect(hero.getAttribute('data-shape')).toBe('wide'));
     expect(hero.querySelector('.hero-poster')).toBeNull();
+  });
+
+  it('shows a Continue Watching row of tall items as tall tiles', async () => {
+    const movies = byCategory.get('movies')!;
+    await renderHome([
+      { item: movies[2], positionSec: 1800 },
+      { item: movies[4], positionSec: 600 },
+    ]);
+    expect(rowEl('continue').style.getPropertyValue('--poster-height')).toBe('264px');
+    expect(cellSizes('continue')).toEqual([
+      ['tall', '176px'],
+      ['tall', '176px'],
+    ]);
+  });
+
+  it('takes the shape from the item when the server sends it (an episode in a tall category)', async () => {
+    const episode: MediaItem = {
+      ...byCategory.get('movies')![0],
+      id: 'episode-1',
+      title: 'Episode 1',
+      posterShape: 'wide',
+    };
+    await renderHome([{ item: episode, positionSec: 60 }]);
+    expect(rowEl('continue').style.getPropertyValue('--poster-height')).toBe('180px');
+    expect(cellSizes('continue')).toEqual([['wide', '320px']]);
+  });
+
+  it('moves along a mixed row and up and down to the nearest tile center', async () => {
+    const movies = byCategory.get('movies')!;
+    const clips = byCategory.get('gopro')!;
+    // Continue Watching: Movies 3 (tall), GoPro 2 (wide), Movies 5 (tall). Centers at 144,
+    // 490.5 and 837px; the Movies row below has centers every 200px from 144.
+    const user = await renderHome([
+      { item: movies[2], positionSec: 1800 },
+      { item: clips[1], positionSec: 1200 },
+      { item: movies[4], positionSec: 600 },
+    ]);
+    await enterRows(user);
+    const inContinue = (name: string) => within(rowEl('continue')).getByRole('button', { name });
+    const inMovies = (name: string) =>
+      within(rowEl('category-movies')).getByRole('button', { name });
+    expect(focused()).toBe(inContinue('Movies 3'));
+    await user.keyboard('{ArrowRight}');
+    expect(focused()).toBe(inContinue('GoPro 2'));
+    await user.keyboard('{ArrowRight}');
+    expect(focused()).toBe(inContinue('Movies 5'));
+    await user.keyboard('{ArrowRight}');
+    expect(focused()).toBe(inContinue('Movies 5'));
+    await user.keyboard('{ArrowLeft}');
+    expect(focused()).toBe(inContinue('GoPro 2'));
+
+    // Down from the wide clip (490.5) lands on Movies 3 (544), not the 2nd tall tile (344).
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe(inMovies('Movies 3'));
+    await user.keyboard('{ArrowRight}{ArrowUp}');
+    // Movies 4 (744) goes up to Movies 5 (837), past the wide clip.
+    expect(focused()).toBe(inContinue('Movies 5'));
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe(inMovies('Movies 4'));
+    await user.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowUp}');
+    expect(focused()).toBe(inContinue('Movies 3'));
+    expect(focused().hasAttribute('data-active')).toBe(true);
   });
 
   it('resumes from a Continue Watching poster', async () => {

@@ -39,6 +39,12 @@ export interface MediaItem {
   kind: MediaKind;
   /** '/api/items/<id>/poster' */
   posterUrl: string;
+  /**
+   * The shape of the image at `posterUrl`: the category's, except episodes, which are 16:9
+   * frames ('wide'). Rows that mix categories size each tile by it. Older servers leave it out:
+   * then use the category's posterShape ('wide' for episodes).
+   */
+  posterShape?: PosterShape;
   /** Videos only, from ffprobe. */
   durationSec?: number;
   sizeBytes: number;
@@ -104,6 +110,8 @@ export interface SeriesSummary {
   year?: number;
   /** '/api/items/<seriesId>/poster?shape=<shape>&v=<format>.<hash>' (same scheme as items). */
   posterUrl: string;
+  /** The poster's shape: the category's. Older servers leave it out (use the category's). */
+  posterShape?: PosterShape;
   /** ISO date of the newest episode. */
   addedAt: string;
   seasonCount: number;
