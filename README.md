@@ -188,7 +188,7 @@ server/            Bun + Hono API
   db/migrations/   Postgres schema for the category settings
 shared/            API contract types
 webos/             LG webOS packaging and ares scripts
-deploy/systemd/    systemd user unit for the backend
+deploy/systemd/    systemd units: backend, TV preview, port-80 redirect
 docs/              Detailed docs, logo and screenshots
 ```
 

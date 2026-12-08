@@ -1,0 +1,23 @@
+# OrcFlix: redirect LAN port 80 to the TV preview on 5173, so the TV can open http://<server-ip>/
+# (systemd *system* unit, needs sudo). It adds one iptables nat PREROUTING rule at boot and removes
+# it on stop. It does not save or restore a whole ruleset, so it leaves Docker's NAT rules alone.
+#
+# Set LAN_IF to the server's LAN interface (`ip -4 addr`, e.g. wlan0 or enp3s0), then:
+#   sudo install -m 644 deploy/systemd/orcflix-port80.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now orcflix-port80
+# Check: sudo iptables -t nat -S PREROUTING | grep 'dport 80'
+
+[Unit]
+Description=OrcFlix port 80 -> 5173 redirect for the TV (iptables nat)
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LAN_IF=<lan-interface>
+ExecStart=/bin/sh -c 'iptables -t nat -C PREROUTING -i "$LAN_IF" -p tcp --dport 80 -j REDIRECT --to-ports 5173 2>/dev/null || iptables -t nat -A PREROUTING -i "$LAN_IF" -p tcp --dport 80 -j REDIRECT --to-ports 5173'
+ExecStop=/bin/sh -c 'while iptables -t nat -D PREROUTING -i "$LAN_IF" -p tcp --dport 80 -j REDIRECT --to-ports 5173 2>/dev/null; do :; done'
+
+[Install]
+WantedBy=multi-user.target

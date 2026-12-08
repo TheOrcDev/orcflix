@@ -1,0 +1,34 @@
+# OrcFlix TV browser build served by `vite preview --mode webos` (systemd *user* template unit).
+# The instance name is the port: orcflix-tv-preview@5173 serves http://<server-ip>:5173/.
+#
+# It serves client/dist-webos (build it first with `VITE_API_BASE=/ bunx vite build --mode webos`
+# in client/), proxies /api to the backend (orcflix-server on :3001) and restores Content-Length
+# from X-Content-Length (client/api-proxy.ts).
+#
+# Install (as the user who owns the checkout, no sudo):
+#   cp deploy/systemd/orcflix-tv-preview@.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now orcflix-tv-preview@5173      # add @5174 etc. for more ports
+# Logs: journalctl --user -u orcflix-tv-preview@5173 -f
+# Adjust WorkingDirectory if the repo lives somewhere other than ~/orcflix.
+
+[Unit]
+Description=OrcFlix TV preview (vite preview --mode webos) on port %i
+After=orcflix-server.service network-online.target
+Wants=orcflix-server.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/orcflix/client
+# Bun from ~/.bun/bin (its installer) or mise shims.
+Environment=PATH=%h/.bun/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
+Environment=ORCFLIX_API=http://127.0.0.1:3001
+# --bypass-lock: several previews of the same project would otherwise fight over Vite's process lock.
+ExecStart=/usr/bin/env bun x vite preview --mode webos --host 0.0.0.0 --port %i --strictPort --bypass-lock
+Restart=on-failure
+RestartSec=5
+# Vite exits 143 on SIGTERM; a normal stop is not a failure.
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target

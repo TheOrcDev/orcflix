@@ -51,3 +51,35 @@ If linger is disabled, use `sudo -n loginctl enable-linger "$USER"`. With UFW, a
 The unit runs `bun src/index.ts` in `~/orcflix/server` (adjust `WorkingDirectory` if your checkout lives elsewhere; Bun from `~/.bun/bin` or mise's shims) on `0.0.0.0:3001` and restarts on failure. On the server, start the browser UI with `ORCFLIX_API=http://127.0.0.1:3001 bun run dev:client` and open `http://<server-ip>:5173/`. Other computers and the TV then share the same Drive catalog, caches and resume positions through one backend. The backend keeps resume and cache state in memory, so give each backend process its own `DATA_DIR` if you need to run an additional one.
 
 After pulling updates to the main checkout, run `systemctl --user restart orcflix-server` to load the new server code. If the unit file changed, copy it again and run `systemctl --user daemon-reload` before restarting.
+
+## TV browser on port 80 (survives reboots)
+
+The TV can also open OrcFlix in its web browser at `http://<server-ip>/`, without the packaged app. That path uses three pieces, and all of them must start at boot:
+
+1. The TV build, built for a same-origin API: in `client/`, `VITE_API_BASE=/ bunx vite build --mode webos` (writes `client/dist-webos`).
+2. `vite preview --mode webos` serving it on `0.0.0.0:<port>`, run by the systemd **user** template unit `orcflix-tv-preview@<port>`. It proxies `/api` to `127.0.0.1:3001` and restores `Content-Length` from `X-Content-Length` (`client/api-proxy.ts`). It starts after `orcflix-server`, restarts on failure and runs with `--bypass-lock`, so you can run more than one port (for example 5173 and 5174).
+3. Port 80 on the LAN interface redirected to 5173 with one iptables `nat PREROUTING` rule. The **system** oneshot unit `orcflix-port80` adds it at boot and removes it on stop. It does not use `iptables.service`, `iptables-save` or `netfilter-persistent`, which restore a whole saved ruleset and would clobber Docker's NAT rules.
+
+```sh
+cp deploy/systemd/orcflix-tv-preview@.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now orcflix-tv-preview@5173 orcflix-tv-preview@5174
+
+# Set LAN_IF in the unit to the LAN interface from `ip -4 addr` first.
+sudo install -m 644 deploy/systemd/orcflix-port80.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now orcflix-port80
+```
+
+Check without rebooting:
+
+```sh
+systemctl --user is-enabled orcflix-tv-preview@5173 orcflix-tv-preview@5174
+systemctl --user stop orcflix-tv-preview@5173 && systemctl --user start orcflix-tv-preview@5173
+curl -sI http://127.0.0.1:5173/ && curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5173/api/categories
+sudo systemctl stop orcflix-port80 && sudo systemctl start orcflix-port80   # removes, then re-adds the rule
+sudo iptables -t nat -S PREROUTING | grep 'dport 80'
+curl -sI http://<server-ip>/                                               # from another computer on the LAN
+```
+
+The user units need linger (`loginctl show-user "$USER" -p Linger` must say `yes`). After rebuilding `client/dist-webos`, the previews serve the new files without a restart. If the unit file changes, copy it again and run `systemctl --user daemon-reload`, then restart the units.
