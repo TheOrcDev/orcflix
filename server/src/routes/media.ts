@@ -47,6 +47,19 @@ export function disableIdleTimeout(env: unknown, req: Request): void {
   server?.timeout?.(req, 0);
 }
 
+/**
+ * Identifies the client requesting a transcode of `itemId`, so a seek from the same device
+ * immediately kills its previous ffmpeg instead of piling up overlapping streams.
+ * Returns undefined when the client cannot be identified (e.g. direct app.request() in tests).
+ */
+export function transcodeClientKey(env: unknown, req: Request, itemId: string): string | undefined {
+  const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (forwarded) return `${forwarded}:${itemId}`;
+  const server = env as { requestIP?: (req: Request) => { address?: string } | null } | undefined;
+  const ip = server?.requestIP?.(req)?.address;
+  return ip ? `${ip}:${itemId}` : undefined;
+}
+
 export { CONTINUE_MIN_SEC };
 
 /** A catalog entry as the stream cache sees it (the duration is read when used). */
@@ -396,7 +409,14 @@ export function mediaRoutes({
         if (c.req.method === 'HEAD') return new Response(null, { status: 200, headers });
         const input = await source.ffmpegInput(entry.ref);
         if (!input) return c.json(notFound('file'), 404);
-        const result = await transcoder.start(input, start, c.req.raw.signal, { mode, codec });
+        const clientKey = transcodeClientKey(c.env, c.req.raw, entry.item.id);
+        const result = await transcoder.start(
+          input,
+          start,
+          c.req.raw.signal,
+          { mode, codec },
+          clientKey,
+        );
         if (!result.ok) {
           if (result.status === 500) console.warn(`transcode ${entry.item.id}: ${result.error}`);
           const retry = result.status === 503 ? { 'retry-after': '2' } : undefined;

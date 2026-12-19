@@ -9,6 +9,9 @@ import {
   SEEK_CHECK_MS,
   SEEK_COMMIT_MS,
   START_TIMEOUT_MS,
+  STREAM_RELOAD_COOLDOWN_MS,
+  STREAM_SEEK_COMMIT_MS,
+  STREAM_TEARDOWN_MS,
 } from './playback';
 import { NO_DIRECT_KEY, type CanPlayType } from './capabilities';
 import { SEEK_CHAIN_MS } from './seek';
@@ -76,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -194,15 +198,18 @@ describe('VideoPlayer', () => {
     expect(video.currentTime).toBe(90);
     advance(250);
     tick(60.5);
+    // Clean <video> teardown before assigning the new stream URL.
+    expect(video.hasAttribute('src')).toBe(false);
+    advance(STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/clip/transcode?start=90');
     expect(video.paused).toBe(false);
     expect(player().getAttribute('data-mode')).toBe('transcode');
     tick(2);
     expect(position()).toBe('1:32');
-    // Later seeks restart the transcode.
-    advance(SEEK_CHAIN_MS);
+    // Later seeks restart the transcode after the stream debounce + cooldown + teardown.
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     press('ArrowRight');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/clip/transcode?start=102');
   });
 
@@ -218,19 +225,64 @@ describe('VideoPlayer', () => {
 
   it('seeks a transcode by restarting the stream at the new position', () => {
     const { video, press, advance, tick } = setup(transcode, 100);
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     tick(20);
     expect(position()).toBe('2:00');
     press('ArrowRight');
     press('ArrowRight');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=140');
     expect(video.paused).toBe(false);
     tick(3);
     expect(position()).toBe('2:23');
-    advance(SEEK_CHAIN_MS);
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     press('ArrowLeft');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=133');
+  });
+
+  it('debounces rapid stream seeks, tears down <video> cleanly, and enforces reload cooldown', () => {
+    const loadSpy = vi.spyOn(HTMLMediaElement.prototype, 'load');
+    const { video, press, advance, tick } = setup(transcode, 100);
+    const assigned: string[] = [];
+    const origSetAttr = video.setAttribute.bind(video);
+    const origDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    // Track every transcode URL assigned to video.src.
+    const spy = vi.spyOn(video, 'src', 'set').mockImplementation((val: string) => {
+      assigned.push(val);
+      origDesc?.set?.call(video, val);
+    });
+    void origSetAttr;
+    advance(STREAM_RELOAD_COOLDOWN_MS);
+    tick(0);
+
+    // Rapid presses spaced 600 ms apart (> SEEK_COMMIT_MS, < STREAM_SEEK_COMMIT_MS) coalesce into one reload.
+    press('ArrowRight');
+    advance(600);
+    press('ArrowRight');
+    advance(600);
+    press('ArrowRight');
+    expect(assigned).toEqual([]);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=100');
+
+    // Once presses stop, <video> is paused, src removed, and load() called before assigning the new URL.
+    advance(STREAM_SEEK_COMMIT_MS);
+    expect(video.hasAttribute('src')).toBe(false);
+    expect(loadSpy).toHaveBeenCalled();
+    expect(assigned).toEqual([]);
+
+    advance(STREAM_TEARDOWN_MS);
+    expect(assigned).toHaveLength(1);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=130');
+
+    // Another seek immediately after reload waits out STREAM_RELOAD_COOLDOWN_MS before tearing down again.
+    press('ArrowRight');
+    advance(STREAM_SEEK_COMMIT_MS);
+    expect(assigned).toHaveLength(1);
+    advance(STREAM_RELOAD_COOLDOWN_MS + STREAM_TEARDOWN_MS);
+    expect(assigned).toHaveLength(2);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=140');
+    spy.mockRestore();
   });
 
   it('hides the controls after a few seconds of playback and shows them on any key', () => {
@@ -422,6 +474,7 @@ describe('fallback when the player cannot play the file', () => {
       act(() => {
         Object.defineProperty(video, 'error', { value: { code }, configurable: true });
         fireEvent(video, new Event('error'));
+        vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
       });
     const press = (key: string) =>
       act(() => {
@@ -453,7 +506,7 @@ describe('fallback when the player cannot play the file', () => {
     });
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/stream');
     act(() => {
-      vi.advanceTimersByTime(1);
+      vi.advanceTimersByTime(1 + STREAM_TEARDOWN_MS);
     });
     // Same spot: the resume position, video copied, audio converted.
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=125&video=copy');
@@ -462,7 +515,7 @@ describe('fallback when the player cannot play the file', () => {
       'trying again: original video, converted sound',
     );
     act(() => {
-      vi.advanceTimersByTime(START_TIMEOUT_MS.remux);
+      vi.advanceTimersByTime(START_TIMEOUT_MS.remux + STREAM_TEARDOWN_MS);
     });
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=125');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -522,6 +575,7 @@ describe('fallback when the player cannot play the file', () => {
 
   it('remembers a file that only played through the fallback and starts there next time', () => {
     localStorage.clear();
+    stall();
     const { video, fail } = play(sampleMovie);
     fail(4);
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=0&video=copy');
@@ -589,6 +643,7 @@ describe('fallback when the player cannot play the file', () => {
       vi.advanceTimersByTime(300);
       video.currentTime = 600.3;
       fireEvent(video, new Event('timeupdate'));
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
     });
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=610&video=copy');
     expect(player().getAttribute('data-mode')).toBe('remux');
@@ -616,7 +671,11 @@ describe('fallback when the player cannot play the file', () => {
       .mockRejectedValueOnce(Object.assign(new Error('no source'), { name: 'NotSupportedError' }));
     const { video, fail } = play(sampleMovie);
     return Promise.resolve()
-      .then(() => act(async () => {}))
+      .then(() =>
+        act(async () => {
+          vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+        }),
+      )
       .then(() => {
         expect(refuse).toHaveBeenCalled();
         expect(video.getAttribute('src')).toBe(
@@ -1012,9 +1071,9 @@ describe('subtitles', () => {
       [-1, -1],
       [10, 15],
     ]);
-    advance(SEEK_CHAIN_MS);
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     for (let i = 0; i < 11; i++) press('ArrowLeft');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/movie/transcode?start=0');
     expect(cueTimes('sr')).toEqual([
       [10, 14],

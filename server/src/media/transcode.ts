@@ -127,6 +127,10 @@ export function transcodeArgs(
     '0:a:0?',
     '-sn',
     '-dn',
+    // Strip MKV chapters so the MP4 muxer does not emit a bin_data text track that can
+    // confuse strict TV hardware decoders.
+    '-map_chapters',
+    '-1',
     ...videoArgs,
     // Audio: stereo AAC (also what a remux is for: AC3/EAC3/DTS/TrueHD/Vorbis the player lacks).
     '-c:a',
@@ -151,6 +155,7 @@ export class Transcoder {
   readonly slots: Slots;
   /** Live ffmpeg processes (for tests/diagnostics). */
   readonly running = new Set<Bun.Subprocess>();
+  private readonly activeByKey = new Map<string, () => void>();
   private readonly queueWaitMs: number;
 
   constructor(private readonly opts: TranscodeOptions) {
@@ -168,8 +173,12 @@ export class Transcoder {
     startSec: number,
     signal?: AbortSignal,
     video?: { mode: VideoMode; codec?: string },
+    key?: string,
   ): Promise<TranscodeResult> {
     if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };
+    // A seek from the same client on the same item supersedes its previous stream immediately,
+    // freeing its slot and killing ffmpeg without waiting for the old TCP socket to tear down.
+    if (key) this.activeByKey.get(key)?.();
     const release = await this.slots.acquire(this.queueWaitMs);
     if (!release) return { ok: false, status: 503, error: 'too many transcodes running' };
 
@@ -186,13 +195,20 @@ export class Transcoder {
     })().catch(() => {});
 
     let stopped = false;
+    let preempted = false;
     const stop = () => {
       if (stopped) return;
       stopped = true;
+      if (key && this.activeByKey.get(key) === preempt) this.activeByKey.delete(key);
       signal?.removeEventListener('abort', stop);
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
       release();
     };
+    const preempt = () => {
+      preempted = true;
+      stop();
+    };
+    if (key) this.activeByKey.set(key, preempt);
     signal?.addEventListener('abort', stop, { once: true });
     void proc.exited.then(() => {
       this.running.delete(proc);
@@ -210,7 +226,13 @@ export class Transcoder {
     if (!first) {
       const code = await proc.exited;
       stop();
-      if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };
+      if (signal?.aborted || preempted) {
+        return {
+          ok: false,
+          status: 503,
+          error: preempted ? 'request superseded' : 'request aborted',
+        };
+      }
       return {
         ok: false,
         status: 500,
@@ -249,6 +271,7 @@ export class Transcoder {
 
   /** Kill every running transcode (server shutdown, tests). */
   killAll(): void {
+    this.activeByKey.clear();
     for (const proc of this.running) proc.kill('SIGKILL');
   }
 }

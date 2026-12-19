@@ -7,7 +7,7 @@ import { buildApp, type OrcflixApp } from './app.js';
 import { loadConfig } from './config.js';
 import { writeFakeLibrary } from './dev/fake-media.js';
 import { run } from './media/ffmpeg.js';
-import { Slots, Transcoder } from './media/transcode.js';
+import { Slots, transcodeArgs, Transcoder } from './media/transcode.js';
 
 let root: string;
 let app: OrcflixApp;
@@ -155,6 +155,13 @@ describe('GET /api/items/:id/transcode', () => {
     expect(info.streams.map((s) => s.codec_type)).toEqual(['video']);
   });
 
+  it('strips chapters (-map_chapters -1) so MKV remuxes emit no bin_data text track', () => {
+    const args = transcodeArgs('movie.mkv', 1746, { mode: 'copy', codec: 'h264' });
+    const idx = args.indexOf('-map_chapters');
+    expect(idx).toBeGreaterThan(-1);
+    expect(args[idx + 1]).toBe('-1');
+  });
+
   it('starts at ?start= (the stream is the rest of the file)', async () => {
     const res = await req(`/api/items/${tape.id}/transcode?start=2.5`);
     expect(res.status).toBe(200);
@@ -296,6 +303,21 @@ describe('transcode concurrency cap', () => {
     const r = await third;
     expect(r.ok).toBe(true);
     if (r.ok) await r.body.cancel();
+    t.killAll();
+    expect(t.slots.active).toBe(0);
+  });
+
+  it('immediately preempts a previous transcode with the same client key', async () => {
+    const t = new Transcoder({ ffmpegPath: 'ffmpeg', concurrency: 1, queueWaitMs: 200 });
+    const first = await t.start(longPath, 0, undefined, undefined, '192.168.1.150:item1');
+    expect(first.ok).toBe(true);
+    const [firstProc] = t.running;
+    // A new seek from the same client+item kills the old ffmpeg immediately and takes its slot.
+    const second = await t.start(longPath, 20, undefined, undefined, '192.168.1.150:item1');
+    expect(second.ok).toBe(true);
+    await firstProc.exited;
+    expect(firstProc.signalCode).toBe('SIGKILL');
+    if (second.ok) await second.body.cancel();
     t.killAll();
     expect(t.slots.active).toBe(0);
   });

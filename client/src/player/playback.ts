@@ -10,8 +10,13 @@ import {
 } from './capabilities';
 
 export const SAVE_EVERY_MS = 10_000;
-// Seeks are applied once the presses stop, so holding Left/Right restarts a transcode once.
+// Seeks are applied once the presses stop. File modes seek in place (fast); remux/transcode
+// streams restart ffmpeg and re-init the TV's hardware video decoder, so they wait longer
+// and enforce a cooldown + clean <video> teardown between reloads to avoid wedging LG NetCast.
 export const SEEK_COMMIT_MS = 500;
+export const STREAM_SEEK_COMMIT_MS = 1200;
+export const STREAM_RELOAD_COOLDOWN_MS = 1500;
+export const STREAM_TEARDOWN_MS = 150;
 // A session that never got this far does not create a Continue Watching entry.
 const MIN_SAVE_SEC = 1;
 // A source that shows no frame by then counts as failed and the next one in the plan is tried
@@ -126,6 +131,9 @@ export class PlaybackController {
   private step = 0;
   // Fires when the current source showed no frame in time (see START_TIMEOUT_MS).
   private startTimer: ReturnType<typeof setTimeout> | undefined;
+  // Brief pause after tearing down <video> before assigning a new stream src.
+  private loadTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastStreamLoadAt = -Infinity;
   private started = false;
   // A playing file's connection dropped and it was loaded again (see fail): whatever fails
   // after that is the server or the network, not a file this device can't play.
@@ -237,6 +245,7 @@ export class PlaybackController {
       off.forEach((stop) => stop());
       clearInterval(this.saveTimer);
       clearTimeout(this.startTimer);
+      clearTimeout(this.loadTimer);
       if (this.video === video) this.video = null;
     };
   }
@@ -283,7 +292,8 @@ export class PlaybackController {
     this.seekTarget = Math.min(Math.max(0, sec), max);
     this.seekCheck = null;
     clearTimeout(this.seekTimer);
-    this.seekTimer = setTimeout(() => this.commitSeek(), SEEK_COMMIT_MS);
+    const delay = isFileMode(this.source.mode) ? SEEK_COMMIT_MS : STREAM_SEEK_COMMIT_MS;
+    this.seekTimer = setTimeout(() => this.commitSeek(), delay);
     this.sync();
   }
 
@@ -294,6 +304,7 @@ export class PlaybackController {
     clearTimeout(this.seekTimer);
     clearInterval(this.saveTimer);
     clearTimeout(this.startTimer);
+    clearTimeout(this.loadTimer);
     const position = this.ended ? this.state.duration : (this.seekTarget ?? this.position());
     const saved = this.save(position);
     const video = this.video;
@@ -326,6 +337,14 @@ export class PlaybackController {
         video.currentTime = target;
         this.seekCheck = { from, target, until: Date.now() + SEEK_CHECK_MS };
       }
+      this.sync();
+      return;
+    }
+    const elapsed = Date.now() - this.lastStreamLoadAt;
+    if (elapsed < STREAM_RELOAD_COOLDOWN_MS) {
+      this.seekTarget = target;
+      clearTimeout(this.seekTimer);
+      this.seekTimer = setTimeout(() => this.commitSeek(), STREAM_RELOAD_COOLDOWN_MS - elapsed);
       this.sync();
       return;
     }
@@ -371,15 +390,36 @@ export class PlaybackController {
     this.sync({ buffering: true });
   }
 
+  // Release any active media pipeline before loading a new stream so TV hardware decoders
+  // (e.g. LG NetCast / webOS) do not leak or wedge across rapid seeks.
+  private teardownVideo(video: HTMLVideoElement): boolean {
+    if (!video.getAttribute('src')) return false;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    return true;
+  }
+
   // Point the <video> at the current source and watch that it starts.
   private load(video: HTMLVideoElement, play = true) {
     this.started = false;
     clearTimeout(this.startTimer);
+    clearTimeout(this.loadTimer);
     const mode = this.source.mode;
     const url = this.source.url;
-    this.startTimer = setTimeout(() => this.startTimedOut(mode, url), START_TIMEOUT_MS[mode]);
-    video.src = url;
-    if (play) this.playVideo();
+    const hadSrc = this.teardownVideo(video);
+    const assign = () => {
+      if (this.closed || this.video !== video || this.source.url !== url) return;
+      if (!isFileMode(mode)) this.lastStreamLoadAt = Date.now();
+      this.startTimer = setTimeout(() => this.startTimedOut(mode, url), START_TIMEOUT_MS[mode]);
+      video.src = url;
+      if (play) this.playVideo();
+    };
+    if (hadSrc && !isFileMode(mode)) {
+      this.loadTimer = setTimeout(assign, STREAM_TEARDOWN_MS);
+    } else {
+      assign();
+    }
   }
 
   private markStarted() {
