@@ -112,10 +112,72 @@ const fileTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
 
 // A transcode's own clock starts at 0 at file second `offset`, so cues (in file seconds) move
 // back by the offset; call again whenever the offset changes.
+const VTT_TIMING = /^((?:\d+:)?\d{2}:\d{2}\.\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}\.\d{3})(.*)$/;
+
+function parseVttTime(stamp: string): number {
+  const parts = stamp.split(':');
+  const sec = Number(parts.pop());
+  const min = Number(parts.pop());
+  const hr = parts.length > 0 ? Number(parts.pop()) : 0;
+  return hr * 3600 + min * 60 + sec;
+}
+
+function formatVttTime(sec: number): string {
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const m = totalMin % 60;
+  const h = Math.floor(totalMin / 60);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const pad3 = (n: number) => String(n).padStart(3, '0');
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}.${pad3(ms)}`;
+}
+
+/**
+ * Shift a WebVTT file onto a stream whose time 0 is file second `offsetSec`.
+ * Cues that ended at or before `offsetSec` are omitted completely, and a cue straddling
+ * `offsetSec` starts at 00:00:00.000. Pre-shifting the VTT avoids mutating live VTTCues in
+ * place (which leaves stuck duplicate cues on screen in Chromium / LG NetCast).
+ */
+export function shiftWebVtt(vtt: string, offsetSec: number): string {
+  if (!(offsetSec > 0)) return vtt;
+  const normalized = vtt.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const blocks = normalized.split(/\n{2,}/);
+  const out: string[] = [];
+  for (const block of blocks) {
+    const trimmed = block.trim();
+    if (!trimmed) continue;
+    const lines = block.split('\n');
+    const timingIndex = lines.findIndex((line) => VTT_TIMING.test(line.trim()));
+    if (timingIndex < 0) {
+      out.push(block);
+      continue;
+    }
+    const match = VTT_TIMING.exec(lines[timingIndex].trim())!;
+    const start = parseVttTime(match[1]);
+    const end = parseVttTime(match[2]);
+    const settings = match[3];
+    const newStartMs = Math.max(0, Math.round((start - offsetSec) * 1000));
+    const newEndMs = Math.round((end - offsetSec) * 1000);
+    if (newEndMs <= newStartMs) continue;
+    lines[timingIndex] =
+      `${formatVttTime(newStartMs / 1000)} --> ${formatVttTime(newEndMs / 1000)}${settings}`;
+    out.push(lines.join('\n'));
+  }
+  return `${out.join('\n\n')}\n`;
+}
+
+// A transcode's own clock starts at 0 at file second `offset`, so cues (in file seconds) move
+// back by the offset; call again whenever the offset changes.
 export function alignCues(element: HTMLTrackElement, offset: number): void {
   const track = element.track;
   if (element.readyState !== TRACK_LOADED || !track?.cues) return;
   if ((applied.get(track) ?? 0) === offset) return;
+  // Temporarily hide while mutating so Blink does not activate cues whose startTime crosses 0.
+  const prevMode = track.mode;
+  if (prevMode === 'showing') track.mode = 'disabled';
   for (const cue of Array.from(track.cues)) {
     let file = fileTimes.get(cue);
     if (!file) {
@@ -137,4 +199,5 @@ export function alignCues(element: HTMLTrackElement, offset: number): void {
     }
   }
   applied.set(track, offset);
+  if (prevMode === 'showing') track.mode = prevMode;
 }

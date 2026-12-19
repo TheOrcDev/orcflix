@@ -17,7 +17,7 @@ import { MODE_LABELS, PlaybackController, type PlaybackFailure } from './playbac
 import { playerControls } from './player-controls';
 import { createSeekAccelerator } from './seek';
 import { SubtitlePicker } from './SubtitlePicker';
-import { alignCues, liftCues, liftsCuesWithCss, srcLang } from './subtitles';
+import { liftCues, liftsCuesWithCss, srcLang } from './subtitles';
 import { UpNext } from './UpNext';
 import { useSubtitles } from './use-subtitles';
 import type { NextEpisode } from '../screens/episodes';
@@ -56,7 +56,7 @@ export function VideoPlayer({
   const [visible, setVisible] = useState(true);
   const visibleRef = useRef(true);
   const revealedByKey = useRef(false);
-  const subtitles = useSubtitles(item, api);
+  const subtitles = useSubtitles(item, api, state.offset);
   const [picking, setPicking] = useState(false);
   const trackEls = useRef(new Map<string, HTMLTrackElement>());
   const [hint, setHint] = useState<string | null>(null);
@@ -124,8 +124,9 @@ export function VideoPlayer({
     controls.focus('play');
   }, [controls]);
 
-  // Show the chosen track, keep its cues on the stream's clock (see alignCues) and, where CSS
-  // can't, lift them over the controls while those show (see liftCues).
+  // Show the chosen track and, where CSS can't, lift cues over the controls while those show.
+  // Cues are pre-shifted to `state.offset` in useSubtitles and each <track> is keyed by
+  // mode + offset so Chromium always gets a clean TextTrack without stale/duplicate cues.
   const { selected, sources } = subtitles;
   const offset = state.offset;
   const [liftByLine] = useState(() => !liftsCuesWithCss());
@@ -134,16 +135,15 @@ export function VideoPlayer({
     for (const [id, el] of trackEls.current) {
       if (!el.track) continue;
       el.track.mode = id === selected ? 'showing' : 'disabled';
-      alignCues(el, offset);
       if (liftByLine) liftCues(el, lifted);
     }
-  }, [selected, sources, offset, liftByLine, lifted]);
-  const offsetRef = useRef(offset);
+  }, [selected, sources, offset, state.mode, liftByLine, lifted]);
+  const selectedRef = useRef(selected);
   const liftedRef = useRef(lifted);
   useEffect(() => {
-    offsetRef.current = offset;
+    selectedRef.current = selected;
     liftedRef.current = lifted;
-  }, [offset, lifted]);
+  }, [selected, lifted]);
   const trackRef = useCallback((id: string, el: HTMLTrackElement | null) => {
     if (!el) {
       trackEls.current.delete(id);
@@ -151,13 +151,14 @@ export function VideoPlayer({
     }
     trackEls.current.set(id, el);
     const onLoad = () => {
-      alignCues(el, offsetRef.current);
+      if (el.track) el.track.mode = id === selectedRef.current ? 'showing' : 'disabled';
       if (liftedRef.current) liftCues(el, true);
     };
     el.addEventListener('load', onLoad);
     // React 19 calls this instead of ref(null) when the element goes.
     return () => {
       el.removeEventListener('load', onLoad);
+      if (el.track) el.track.mode = 'disabled';
       if (trackEls.current.get(id) === el) trackEls.current.delete(id);
     };
   }, []);
@@ -280,7 +281,7 @@ export function VideoPlayer({
             on it later. */}
         {loadedTracks.map((track) => (
           <track
-            key={track.id}
+            key={`${track.id}:${state.mode}:${offset}`}
             ref={(el) => trackRef(track.id, el)}
             kind="subtitles"
             src={sources[track.id]}

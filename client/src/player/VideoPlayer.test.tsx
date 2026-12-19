@@ -822,7 +822,8 @@ describe('subtitles', () => {
     title: 'Big Orc Adventure',
     subtitles: [sub('en', 'en', 'English'), sub('sr', 'sr', 'Serbian')],
   };
-  const vtt = (id: string) => `WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n${id}: Čuješ li ćup?\n`;
+  const vtt = (id: string) =>
+    `WEBVTT\n\n00:00:10.000 --> 00:00:14.000\n${id}: Čuješ li ćup?\n\n00:02:10.000 --> 00:02:15.000\n${id}: Kasnije\n`;
 
   // jsdom has no text tracks: give each <track> a fake one that "loads" once it has a src,
   // with cues at file seconds 10-14 and 130-135.
@@ -1061,24 +1062,35 @@ describe('subtitles', () => {
     expect(localStorage.getItem('orcflix:subtitles')).toBe('sr');
   });
 
-  it('lines cues up with a transcode that starts mid-file, and again after a seek', async () => {
+  it('pre-shifts WebVTT cues on resume and remounts a clean <track> after a seek', async () => {
     localStorage.setItem('orcflix:subtitles', 'sr');
-    const { press, advance, video } = setupMovie({ ...movie, playback: 'transcode' }, 120);
+    const { press, advance, video, fetched } = setupMovie({ ...movie, playback: 'transcode' }, 120);
     await flush();
     expect(video.getAttribute('src')).toBe('/api/items/movie/transcode?start=120');
-    // File 130-135 s plays at stream 10-15 s; 10-14 s is over before the stream starts.
-    expect(cueTimes('sr')).toEqual([
-      [-1, -1],
-      [10, 15],
-    ]);
+    const firstTrack = trackEl('sr');
+    expect(document.querySelectorAll('track')).toHaveLength(1);
+    const decodeSrc = (el: HTMLTrackElement) =>
+      decodeURIComponent((el.getAttribute('src') ?? '').split(',')[1] ?? '');
+    // Past cue (10-14 s) is omitted completely; 130-135 s is pre-shifted to 10-15 s.
+    const resumedVtt = decodeSrc(firstTrack);
+    expect(resumedVtt).not.toContain('Čuješ li ćup?');
+    expect(resumedVtt).toContain('00:00:10.000 --> 00:00:15.000\nsr: Kasnije');
+    expect(firstTrack.track.mode).toBe('showing');
+
+    // Seeking back to 0 disables & unmounts the old <track> and mounts a fresh one without re-fetching.
     advance(STREAM_RELOAD_COOLDOWN_MS);
     for (let i = 0; i < 11; i++) press('ArrowLeft');
     advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/movie/transcode?start=0');
-    expect(cueTimes('sr')).toEqual([
-      [10, 14],
-      [130, 135],
-    ]);
+    const secondTrack = trackEl('sr');
+    expect(secondTrack).not.toBe(firstTrack);
+    expect(firstTrack.track.mode).toBe('disabled');
+    expect(secondTrack.track.mode).toBe('showing');
+    expect(document.querySelectorAll('track')).toHaveLength(1);
+    expect(fetched).toEqual(['sr']);
+    const fullVtt = decodeSrc(secondTrack);
+    expect(fullVtt).toContain('00:00:10.000 --> 00:00:14.000\nsr: Čuješ li ćup?');
+    expect(fullVtt).toContain('00:02:10.000 --> 00:02:15.000\nsr: Kasnije');
   });
 
   it('lifts cues over the controls by line where CSS can’t (Firefox)', async () => {
