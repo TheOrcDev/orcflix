@@ -1,4 +1,5 @@
 import { redact } from '../drive/redact.js';
+import type { StreamContainer } from '@orcflix/shared';
 
 /**
  * Live CPU transcode (no GPU assumed) for files the TV cannot play directly:
@@ -66,6 +67,12 @@ export type TranscodeResult =
  */
 export type VideoMode = 'encode' | 'copy';
 
+/** Content-Type of a stream in each container. */
+export const CONTAINER_TYPES: Record<StreamContainer, string> = {
+  mp4: 'video/mp4',
+  ts: 'video/mp2t',
+};
+
 /** Video codecs (ffprobe names) that can be copied into the fragmented MP4 as they are. */
 export const COPYABLE_VIDEO = new Set(['h264', 'hevc']);
 
@@ -89,19 +96,46 @@ function seekArgs(startSec: number, copy: boolean): string[] {
   return ['-ss', (startSec + COPY_SEEK_NUDGE_SEC).toFixed(3), '-noaccurate_seek'];
 }
 
-/** ffmpeg arguments for a fragmented-MP4 stream (video encoded or copied, AAC audio) from `startSec`. */
+/** What a stream holds: the video encoded or copied (its codec), in which container. */
+export interface StreamOptions {
+  mode: VideoMode;
+  codec?: string;
+  container?: StreamContainer;
+}
+
+/** The muxer arguments, last on the command line (output to stdout). */
+function containerArgs(container: StreamContainer): string[] {
+  if (container === 'ts') {
+    // Timestamps from 0, like the MP4: the player adds the stream's start itself.
+    return ['-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'];
+  }
+  return [
+    // Fragmented MP4 that can be played while it is written, from a pipe.
+    '-movflags',
+    'frag_keyframe+empty_moov+default_base_moof',
+    // GoPro files carry a timecode the muxer would turn into a `tmcd` track (-dn misses it).
+    '-write_tmcd',
+    '0',
+    '-f',
+    'mp4',
+    'pipe:1',
+  ];
+}
+
+/** ffmpeg arguments for a stream (video encoded or copied, AAC audio) from `startSec`. */
 export function transcodeArgs(
   input: string,
   startSec: number,
-  video: { mode: VideoMode; codec?: string } = { mode: 'encode' },
+  video: StreamOptions = { mode: 'encode' },
 ): string[] {
   const copy = video.mode === 'copy';
+  const container = video.container ?? 'mp4';
   const videoArgs = copy
     ? [
         '-c:v',
         'copy',
         // HEVC in MP4: the 'hvc1' tag is what Safari/webOS/Chromium accept ('hev1' is not).
-        ...(video.codec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
+        ...(video.codec === 'hevc' && container === 'mp4' ? ['-tag:v', 'hvc1'] : []),
         // A copy starts at the keyframe at or before `start`: make that time 0 of the stream.
         '-avoid_negative_ts',
         'make_zero',
@@ -159,15 +193,7 @@ export function transcodeArgs(
     '160k',
     '-ac',
     '2',
-    // Fragmented MP4 that can be played while it is written, from a pipe.
-    '-movflags',
-    'frag_keyframe+empty_moov+default_base_moof',
-    // GoPro files carry a timecode the muxer would turn into a `tmcd` track (-dn misses it).
-    '-write_tmcd',
-    '0',
-    '-f',
-    'mp4',
-    'pipe:1',
+    ...containerArgs(container),
   ];
 }
 
@@ -192,7 +218,7 @@ export class Transcoder {
     input: string,
     startSec: number,
     signal?: AbortSignal,
-    video?: { mode: VideoMode; codec?: string },
+    video?: StreamOptions,
     key?: string,
   ): Promise<TranscodeResult> {
     if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };

@@ -184,7 +184,6 @@ export function VideoPlayer({
       if (trackEls.current.get(id) === el) trackEls.current.delete(id);
     };
   }, []);
-
   const closePicker = useCallback(() => {
     setPicking(false);
     controls.focus('subtitles');
@@ -302,15 +301,14 @@ export function VideoPlayer({
             Firefox marks a track shown without a src as failed and never loads a src set
             on it later. */}
         {loadedTracks.map((track) => (
-          <track
+          <SubtitleTrackElement
             key={`${track.id}:${state.mode}:${offset}`}
-            ref={(el) => trackRef(track.id, el)}
-            kind="subtitles"
+            id={track.id}
+            attach={trackRef}
             src={sources[track.id]}
             srcLang={srcLang(track)}
             label={track.label}
-            default={track.id === selected}
-            data-track={track.id}
+            selected={track.id === selected}
           />
         ))}
       </video>
@@ -476,5 +474,37 @@ function PlayerError({
       </div>
       <p className="player-error-hint">Press Back to return.</p>
     </div>
+  );
+}
+
+// One <track>, with a ref callback that stays the same while it lives. A new function on every
+// render (an inline ref) made React run the old one's cleanup, which turns the track off, each
+// time the player re-rendered: subtitles went off a moment after they came on (LG TV, 2026-12-20).
+function SubtitleTrackElement({
+  id,
+  attach,
+  src,
+  srcLang,
+  label,
+  selected,
+}: {
+  id: string;
+  attach: (id: string, el: HTMLTrackElement | null) => (() => void) | undefined;
+  src: string | undefined;
+  srcLang: string | undefined;
+  label: string;
+  selected: boolean;
+}) {
+  const ref = useCallback((el: HTMLTrackElement | null) => attach(id, el), [attach, id]);
+  return (
+    <track
+      ref={ref}
+      kind="subtitles"
+      src={src}
+      srcLang={srcLang}
+      label={label}
+      default={selected}
+      data-track={id}
+    />
   );
 }

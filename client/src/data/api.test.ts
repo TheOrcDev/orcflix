@@ -71,6 +71,9 @@ describe('HTTP data layer', () => {
     expect(api.transcodeUrl(item, 30, true)).toMatch(
       /^http:\/\/orcflix\.test\/api\/items\/go%20pro\/transcode\?start=30&video=copy&cid=[a-z0-9-]+$/i,
     );
+    expect(api.transcodeUrl(item, 30, true, 'ts')).toMatch(
+      /^http:\/\/orcflix\.test\/api\/items\/go%20pro\/transcode\?start=30&video=copy&container=ts&cid=[a-z0-9-]+$/i,
+    );
   });
 
   it('builds same-origin media paths for the default client', () => {

@@ -659,6 +659,60 @@ describe('fallback when the player cannot play the file', () => {
     expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=75&video=copy');
   });
 
+  // What the LG TV logged on 2026-12-20: the stream's size, the clock running, sound, and every
+  // frame counter at 0 (a black picture).
+  const counters = (video: HTMLVideoElement, frames: number) => {
+    Object.defineProperties(video, {
+      videoWidth: { value: 1792, configurable: true },
+      paused: { value: false, configurable: true },
+      webkitDecodedFrameCount: { value: frames, configurable: true },
+      getVideoPlaybackQuality: {
+        value: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }),
+        configurable: true,
+      },
+    });
+  };
+  const playTo = (video: HTMLVideoElement, sec: number) =>
+    act(() => {
+      video.currentTime = sec;
+      fireEvent(video, new Event('playing'));
+      fireEvent(video, new Event('timeupdate'));
+    });
+
+  it('falls back to a transcode when a remux plays on without decoding a frame', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { video } = play(bluray, 0, lgTv);
+    await settle();
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=0&video=copy');
+    counters(video, 0);
+    playTo(video, 1.2);
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    playTo(video, 1.6);
+    act(() => {
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+    });
+    await settle();
+    expect(player().getAttribute('data-mode')).toBe('transcode');
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=1');
+  });
+
+  it('keeps a remux whose frames are counted, and one the player has no counters for', async () => {
+    const { video } = play(bluray, 0, lgTv);
+    await settle();
+    counters(video, 40);
+    playTo(video, 5);
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    cleanup();
+    const bare = play(bluray, 0, lgTv);
+    await settle();
+    Object.defineProperties(bare.video, {
+      videoWidth: { value: 1792, configurable: true },
+      paused: { value: false, configurable: true },
+    });
+    playTo(bare.video, 5);
+    expect(player().getAttribute('data-mode')).toBe('remux');
+  });
+
   it('leaves the file out, not the TV version, when the file failed here before', () => {
     localStorage.setItem(NO_DIRECT_KEY, JSON.stringify(['gx324']));
     const { video, fail } = play(gopro, 0, lgTv);
@@ -1003,6 +1057,22 @@ describe('subtitles', () => {
     expect(mode('en')).toBe('showing');
     expect(trackEl('sr')).toBeNull();
     expect(control('Subtitles: English')).toBeTruthy();
+  });
+
+  // The LG TV logged subtitleMode "showing" at the start and "disabled" 3 s later: every
+  // re-render handed <track> a new ref callback, and the old one's cleanup turned it off.
+  it('keeps the track showing while the player re-renders', async () => {
+    const { tick, press, advance } = setupMovie();
+    await flush();
+    const el = trackEl('en');
+    expect(mode('en')).toBe('showing');
+    tick(1);
+    tick(2);
+    press('ArrowDown');
+    advance(CONTROLS_HIDE_MS * 2);
+    tick(3);
+    expect(trackEl('en')).toBe(el);
+    expect(mode('en')).toBe('showing');
   });
 
   it('starts off, with no <track>, in a video the viewer turned Off', async () => {

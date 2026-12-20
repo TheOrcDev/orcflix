@@ -1305,3 +1305,39 @@ html[data-playing] .tv {
 .player-upnext .hero-actions {
   margin-top: 32px;
 }
+
+/* The TV check (/#tv-check, platform/TvCheck.tsx): the video full screen under a big number. */
+.tv-check {
+  position: fixed;
+  inset: 0;
+  background: #000;
+}
+
+.tv-check-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tv-check-label {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 8px 20px;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 60%);
+  color: #fff;
+  font:
+    600 28px/1.2 system-ui,
+    sans-serif;
+}
+
+.tv-check-label strong {
+  font-size: 96px;
+  line-height: 1;
+}

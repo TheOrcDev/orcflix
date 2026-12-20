@@ -227,6 +227,12 @@ export interface RemuxStart {
   exact: boolean;
 }
 
+/**
+ * Container of a /api/items/:id/transcode stream (?container=): fragmented MP4 (the default)
+ * or MPEG-TS (`ts`, video/mp2t).
+ */
+export type StreamContainer = 'mp4' | 'ts';
+
 /** One Continue Watching entry (GET /api/progress): the progress plus its item. */
 export interface ContinueWatching extends PlaybackProgress {
   item: MediaItem;

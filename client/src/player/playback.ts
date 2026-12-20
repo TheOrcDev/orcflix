@@ -8,6 +8,7 @@ import {
   type CanPlayType,
   type PlaybackMode,
 } from './capabilities';
+import { countFrames, noFramesShown, type FrameCounts } from './frames';
 
 export const SAVE_EVERY_MS = 10_000;
 // Seeks are applied once the presses stop. File modes seek in place (fast); remux/transcode
@@ -18,6 +19,9 @@ export const STREAM_SEEK_COMMIT_MS = 1200;
 export const STREAM_RELOAD_COOLDOWN_MS = 1500;
 export const STREAM_TEARDOWN_MS = 150;
 export const NO_VIDEO_FRAME_MS = 1500;
+// A remux that has played this far (its own clock) with every frame counter still at 0 shows no
+// picture: it falls back to a transcode (see watchVideoFrame).
+export const NO_FRAMES_AFTER_SEC = 1.5;
 // How long a remux waits for the server to say which keyframe it starts at (see snapRemux).
 export const REMUX_START_TIMEOUT_MS = 7000;
 // A session that never got this far does not create a Continue Watching entry.
@@ -139,6 +143,7 @@ export class PlaybackController {
   // Brief pause after tearing down <video> before assigning a new stream src.
   private loadTimer: ReturnType<typeof setTimeout> | undefined;
   private videoFrameTimer: ReturnType<typeof setTimeout> | undefined;
+  private frames: { read(): FrameCounts; stop(): void } | null = null;
   // Each load() takes a new number; a load still waiting (teardown, remux start) whose number
   // is no longer the latest gives up.
   private loadToken = 0;
@@ -200,6 +205,8 @@ export class PlaybackController {
 
   attach(video: HTMLVideoElement): () => void {
     this.video = video;
+    const frames = countFrames(video);
+    this.frames = frames;
     const on = (type: string, handler: () => void) => {
       video.addEventListener(type, handler);
       return () => video.removeEventListener(type, handler);
@@ -263,6 +270,8 @@ export class PlaybackController {
       clearTimeout(this.loadTimer);
       clearTimeout(this.videoFrameTimer);
       this.videoFrameTimer = undefined;
+      frames.stop();
+      if (this.frames === frames) this.frames = null;
       if (this.video === video) this.video = null;
     };
   }
@@ -479,13 +488,17 @@ export class PlaybackController {
   }
 
   // A remux whose picture never decodes while its sound plays: fall back to a full transcode.
-  // Only where the player reports videoWidth 0 for it; LG NetCast (Chrome/120) reports the
-  // stream's size even then (seen 2026-12-20), so there this guard does not fire.
+  // Two signs: videoWidth stays 0, or (LG NetCast, which reports the stream's size even with a
+  // black picture, seen 2026-12-20) the clock runs on past NO_FRAMES_AFTER_SEC while every frame
+  // counter the player has is still 0. A player without counters is only judged by videoWidth.
   private watchVideoFrame(video: HTMLVideoElement) {
     if (this.closed || this.source.mode !== 'remux') return;
     if (video.videoWidth > 0) {
       clearTimeout(this.videoFrameTimer);
       this.videoFrameTimer = undefined;
+      if (this.playingWithoutFrames(video)) {
+        this.fail('The video picture did not show: no frame was decoded.');
+      }
       return;
     }
     const url = this.source.url;
@@ -511,6 +524,16 @@ export class PlaybackController {
         }
       }, NO_VIDEO_FRAME_MS);
     }
+  }
+
+  // Playing (not paused, page visible) past NO_FRAMES_AFTER_SEC with no frame counted.
+  private playingWithoutFrames(video: HTMLVideoElement): boolean {
+    if (video.paused || video.currentTime <= NO_FRAMES_AFTER_SEC) return false;
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    const counts = this.frames?.read();
+    if (!counts || !noFramesShown(counts)) return false;
+    console.warn('[orcflix] remux shows no frames', counts);
+    return true;
   }
 
   private markStarted() {

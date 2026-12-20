@@ -27,8 +27,8 @@ export function testApi(overrides: Partial<OrcflixApi> = {}): OrcflixApi {
     saveProgress: async () => {},
     streamUrl: (item) => `/api/items/${item.id}/stream`,
     tvUrl: (item) => item.tv?.url ?? `/api/items/${item.id}/tv`,
-    transcodeUrl: (item, startSec, copyVideo) =>
-      `/api/items/${item.id}/transcode?start=${startSec}${copyVideo ? '&video=copy' : ''}`,
+    transcodeUrl: (item, startSec, copyVideo, container) =>
+      `/api/items/${item.id}/transcode?start=${startSec}${copyVideo ? '&video=copy' : ''}${container === 'ts' ? '&container=ts' : ''}`,
     remuxStart: async (_item, atSec) => ({ startSec: atSec, exact: false }),
     photoUrl: (item) => `/api/items/${item.id}/stream`,
     subtitleText: async () => 'WEBVTT\n',

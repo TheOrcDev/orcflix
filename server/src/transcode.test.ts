@@ -288,6 +288,29 @@ describe('GET /api/items/:id/transcode', () => {
     expect(Number(info.format.duration)).toBeCloseTo(6, 0);
   });
 
+  it('?container=ts sends the remux or the encode as MPEG-TS from time 0', async () => {
+    for (const video of ['copy', 'encode']) {
+      const res = await req(`/api/items/${gop.id}/transcode?start=5&video=${video}&container=ts`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('video/mp2t');
+      expect(res.headers.get('x-transcode-video')).toBe(video);
+      const buf = Buffer.from(await res.arrayBuffer());
+      // 188-byte packets, each starting with the 0x47 sync byte.
+      expect(buf.length % 188).toBe(0);
+      expect([buf[0], buf[188], buf[376]]).toEqual([0x47, 0x47, 0x47]);
+      const info = await probe(buf);
+      expect(info.format.format_name).toBe('mpegts');
+      expect(info.streams.find((s) => s.codec_type === 'video')?.codec_name).toBe('h264');
+      expect(info.streams.find((s) => s.codec_type === 'audio')).toMatchObject({
+        codec_name: 'aac',
+        channels: 2,
+      });
+      const { videoStart, audioStart } = await streamStart(buf);
+      expect(videoStart).toBeLessThan(0.2);
+      expect(audioStart).toBeLessThan(0.2);
+    }
+  });
+
   it('?video=copy from a later start begins at time 0 of the stream', async () => {
     const res = await req(`/api/items/${surround.id}/transcode?start=3&video=copy`);
     expect(res.headers.get('x-transcode-start')).toBe('3');

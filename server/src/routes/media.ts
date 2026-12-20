@@ -9,6 +9,7 @@ import type {
   ProgressUpdate,
   RemuxStart,
   Series,
+  StreamContainer,
 } from '@orcflix/shared';
 import type { Catalog, CatalogEntry, SeriesEntry } from '../media/catalog.js';
 import { CONTINUE_MIN_SEC, upNextFor } from '../media/up-next.js';
@@ -20,7 +21,12 @@ import type { RenditionService } from '../media/renditions.js';
 import type { RemoteFile, StreamCache } from '../media/stream-cache.js';
 import { convertSubtitle, shiftWebVtt } from '../media/subtitles.js';
 import type { MediaSource } from '../media/source.js';
-import { COPYABLE_VIDEO, type Transcoder, type VideoMode } from '../media/transcode.js';
+import {
+  CONTAINER_TYPES,
+  COPYABLE_VIDEO,
+  type Transcoder,
+  type VideoMode,
+} from '../media/transcode.js';
 import type { ProgressStore } from '../progress.js';
 
 export interface MediaDeps {
@@ -121,14 +127,16 @@ function page<T>(list: T[], q: { limit?: string; offset?: string }): T[] {
 }
 
 /**
- * Declares the optional ?start= (seconds) and ?video=copy (remux: keep the file's H.264/HEVC,
- * convert only the audio) for RPC; never rejects (see startSec; any other video = encode).
+ * Declares the optional ?start= (seconds), ?video=copy (remux: keep the file's H.264/HEVC,
+ * convert only the audio) and ?container=ts (MPEG-TS instead of fragmented MP4) for RPC;
+ * never rejects (see startSec; any other video = encode, any other container = mp4).
  */
 const transcodeQuery = validator(
   'query',
-  (q): { start?: string; video?: string; cid?: string } => ({
+  (q): { start?: string; video?: string; container?: string; cid?: string } => ({
     start: typeof q.start === 'string' ? q.start : undefined,
     video: typeof q.video === 'string' ? q.video : undefined,
+    container: typeof q.container === 'string' ? q.container : undefined,
     cid: typeof q.cid === 'string' ? q.cid : undefined,
   }),
 );
@@ -413,6 +421,7 @@ export function mediaRoutes({
       // to seek, the player requests again with a new start. The stream's own timeline
       // starts at 0, so the real position is start + video.currentTime. ?video=copy keeps
       // an H.264/HEVC video stream as it is (a remux; for any other codec it is encoded).
+      // ?container=ts sends the same streams as MPEG-TS (video/mp2t).
       .get('/items/:id/transcode', transcodeQuery, async (c) => {
         const entry = await catalog.entry(c.req.param('id'));
         if (!entry || !source || entry.item.kind !== 'video') return c.json(notFound('video'), 404);
@@ -421,8 +430,9 @@ export function mediaRoutes({
         const codec = entry.item.videoCodec;
         const mode: VideoMode =
           query.video === 'copy' && codec && COPYABLE_VIDEO.has(codec) ? 'copy' : 'encode';
+        const container: StreamContainer = query.container === 'ts' ? 'ts' : 'mp4';
         const headers = {
-          'content-type': 'video/mp4',
+          'content-type': CONTAINER_TYPES[container],
           'accept-ranges': 'none',
           'cache-control': 'no-store',
           'x-transcode-start': String(start),
@@ -437,7 +447,7 @@ export function mediaRoutes({
           input,
           start,
           c.req.raw.signal,
-          { mode, codec },
+          { mode, codec, container },
           clientKey,
         );
         if (!result.ok) {

@@ -7,6 +7,7 @@ import type {
   PlaybackProgress,
   RemuxStart,
   Series,
+  StreamContainer,
   SubtitleTrack,
 } from '@orcflix/shared';
 import { client, createClient } from '../api/client';
@@ -35,7 +36,13 @@ export interface OrcflixApi {
   streamUrl(item: MediaItem): string;
   // `copyVideo`: a remux (the file's H.264/HEVC kept, only the audio converted to AAC).
   // `startSec` in whole seconds; a remux's to the millisecond (a keyframe, see remuxStart).
-  transcodeUrl(item: MediaItem, startSec: number, copyVideo?: boolean): string;
+  // `container`: 'ts' for MPEG-TS instead of fragmented MP4.
+  transcodeUrl(
+    item: MediaItem,
+    startSec: number,
+    copyVideo?: boolean,
+    container?: StreamContainer,
+  ): string;
   // The keyframe a remux asked to start at `atSec` really starts at (its start and offset);
   // `minSec`: a forward seek, which must not land before it.
   remuxStart(item: MediaItem, atSec: number, minSec?: number): Promise<RemuxStart>;
@@ -171,13 +178,14 @@ export function createHttpApi(rpc: ApiClient = client, base: string = apiBase): 
       if (url) return apiUrl(base, url);
       return mediaUrl(rpc, (c) => c.api.items[':id'].tv.$url({ param: { id: media.id } }));
     },
-    transcodeUrl: (media, startSec, copyVideo) =>
+    transcodeUrl: (media, startSec, copyVideo, container) =>
       mediaUrl(rpc, (c) =>
         c.api.items[':id'].transcode.$url({
           param: { id: media.id },
           query: {
             start: String(copyVideo ? Math.round(startSec * 1000) / 1000 : Math.floor(startSec)),
             ...(copyVideo ? { video: 'copy' } : {}),
+            ...(container === 'ts' ? { container: 'ts' } : {}),
             cid: CLIENT_ID,
           },
         }),
