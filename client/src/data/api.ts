@@ -46,7 +46,7 @@ export interface OrcflixApi {
   // The keyframe a remux asked to start at `atSec` really starts at (its start and offset);
   // `minSec`: a forward seek, which must not land before it.
   remuxStart(item: MediaItem, atSec: number, minSec?: number): Promise<RemuxStart>;
-  // The TV version of a high-bitrate video (only when item.tv is set).
+  // The TV version of a video: a plain MP4 (only when item.tv is set).
   tvUrl(item: MediaItem): string;
   photoUrl(item: MediaItem): string;
   // A sidecar subtitle as WebVTT text.

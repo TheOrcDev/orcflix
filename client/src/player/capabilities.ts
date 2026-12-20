@@ -1,8 +1,10 @@
 import type { MediaItem } from '@orcflix/shared';
 
 // How a video reaches the <video>:
-// - tv: the server's TV version of a high-bitrate video (item.tv: 1080p H.264 + AAC at most
-//   10 Mbit/s, /tv with HTTP ranges and native seeking), which a TV's Wi-Fi can carry;
+// - tv: the server's TV version (item.tv: a plain MP4 with H.264 + AAC, /tv with HTTP ranges
+//   and native seeking): of a high-bitrate video, 1080p at most 10 Mbit/s, which a TV's Wi-Fi
+//   can carry; of a file that is not an MP4 the TV plays (MKV with DTS, AVI...), its H.264
+//   copied or encoded, so the TV gets a file instead of a live stream (black on an LG TV);
 // - direct: the file itself (/stream, HTTP ranges, native seeking);
 // - remux: /transcode?video=copy, the file's H.264/HEVC copied into fragmented MP4 and only the
 //   audio converted to AAC (cheap; for AC3/EAC3/DTS/TrueHD/Vorbis the player lacks, and for

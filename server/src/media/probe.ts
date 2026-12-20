@@ -153,7 +153,9 @@ const HEVC_PIX_FMTS = new Set(['yuv420p', 'yuvj420p', 'yuv420p10le']);
 const HEVC_PROFILES = new Set(['Main', 'Main 10', 'Main Still Picture']);
 
 /** Can the TV decode this video stream (codec + bit depth/chroma + profile)? */
-function videoIsDirect(info: ProbeInfo): boolean {
+export function videoIsDirect(
+  info: Pick<ProbeInfo, 'videoCodec' | 'videoProfile' | 'pixFmt'>,
+): boolean {
   if (info.videoCodec === 'h264') {
     if (info.pixFmt && !H264_PIX_FMTS.has(info.pixFmt)) return false;
     return !info.videoProfile || !/High (10|4:2:2|4:4:4)/.test(info.videoProfile);

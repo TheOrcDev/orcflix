@@ -123,7 +123,7 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
           dir: path.join(config.dataDir, 'media-cache'),
           open: sourceRange,
           isBusy: () => activity.active,
-          onCopied: (ref) => renditions?.localReady(ref),
+          onCopied: (ref) => renditions?.prioritize(ref),
           ...opts.mediaCache,
           maxBytes: mediaCacheBytes,
         })
@@ -202,15 +202,30 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
           }
         })().catch((err) => console.warn('stream cache sync failed', err));
       }
-      renditions?.sync(videos).catch((err) => console.warn('renditions sync failed', err));
+      if (!renditions && !mediaCache) return;
+      // Videos being watched (a saved position, not finished) go first in both queues.
+      const watched = (async () => {
+        const watching = new Set<string>();
+        for (const p of await progress.all()) {
+          const entry = p.finished ? undefined : await catalog.entry(p.itemId);
+          if (entry) watching.add(entry.ref);
+        }
+        return watching;
+      })();
+      const service = renditions;
+      if (service) {
+        // At once (item.tv is set here), then the watched videos are moved to the front.
+        const synced = service.sync(videos);
+        Promise.all([synced, watched])
+          .then(([, watching]) => {
+            for (const ref of [...watching].reverse()) service.prioritize(ref);
+          })
+          .catch((err) => console.warn('renditions sync failed', err));
+      }
       if (mediaCache) {
         void (async () => {
-          // Videos being watched first, then the highest bitrates (GoPro clips need it most).
-          const watching = new Set<string>();
-          for (const p of await progress.all()) {
-            const entry = p.finished ? undefined : await catalog.entry(p.itemId);
-            if (entry) watching.add(entry.ref);
-          }
+          // Then the highest bitrates (GoPro clips need it most).
+          const watching = await watched;
           const rate = (v: { size: number; durationSec?: number }) =>
             v.durationSec ? v.size / v.durationSec : 0;
           await mediaCache.sync(
@@ -245,10 +260,14 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
   app.use('/api/items/*', async (c, next) => {
     if (isMediaPath(c.req.path)) {
       activity.touch();
-      // A video someone plays is copied to disk next (once the play is over).
-      if (mediaCache) {
+      // A video someone plays is copied to disk next (once the play is over), and its TV
+      // version made next (from that copy).
+      if (mediaCache || renditions) {
         const entry = await catalog.entry(decodeURIComponent(c.req.path.split('/')[3] ?? ''));
-        if (entry?.item.kind === 'video') mediaCache.prioritize(entry.ref);
+        if (entry?.item.kind === 'video') {
+          mediaCache?.prioritize(entry.ref);
+          renditions?.prioritize(entry.ref);
+        }
       }
     }
     await next();

@@ -142,6 +142,24 @@ describe('TV version first', () => {
     expect(playbackPlan(gopro, null)).toEqual(['tv', 'direct', 'remux', 'transcode']);
   });
 
+  // The Many Adventures of Winnie the Pooh: H.264 in MKV with DTS, and its plain MP4 TV version
+  // (the H.264 copied, AAC sound). The LG TV showed a black picture for every live stream.
+  it('puts the plain MP4 of an MKV with DTS before the live streams', () => {
+    const pooh: MediaItem = {
+      ...base,
+      title: 'Pooh',
+      container: 'mkv',
+      videoCodec: 'h264',
+      videoProfile: 'High',
+      pixFmt: 'yuv420p',
+      audioCodec: 'dts',
+      playback: 'transcode',
+      tv: { url: '/api/items/x/tv?v=1', width: 1792, height: 1080, bitrateKbps: 7300 },
+    };
+    expect(playbackPlan(pooh, lgTv)).toEqual(['tv', 'remux', 'transcode']);
+    expect(playbackPlan({ ...pooh, tv: undefined }, lgTv)).toEqual(['remux', 'transcode']);
+  });
+
   it('skips it where the player has no H.264, and without one', () => {
     expect(playbackPlan(gopro, () => '')).toEqual(['transcode']);
     expect(playbackPlan({ ...gopro, tv: undefined }, lgTv)).toEqual([

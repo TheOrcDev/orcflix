@@ -68,9 +68,12 @@ export interface MediaItem {
   /** Videos with audio only, ffprobe codec name: 'aac', 'ac3', 'eac3', 'mp3', 'opus', ... */
   audioCodec?: string;
   /**
-   * Videos above RENDITION_MIN_MBIT (GoPro clips), once it is made: a TV version of the file
-   * (1080p H.264 + stereo AAC, at most 10 Mbit/s, moov at the front, the file's duration),
-   * served with HTTP ranges at `url`. Players try it first; the file stays the fallback.
+   * A TV version of the file once it is made: a plain MP4 (H.264 + stereo AAC, moov at the
+   * front, the file's duration) served with HTTP ranges at `url`. Videos above
+   * RENDITION_MIN_MBIT (GoPro clips) get a 1080p one at most 10 Mbit/s; files that are not an
+   * MP4 the TV plays (`playback: 'transcode'`, or H.264 in MKV/AVI or with AC3/DTS sound) get
+   * one with their H.264 copied as it is (else encoded) and AAC sound. Players try it first;
+   * the file stays the fallback.
    */
   tv?: TvRendition;
   /**
@@ -259,7 +262,7 @@ export interface ClientLogEntry {
   data?: Record<string, string | number | boolean | null>;
 }
 
-/** A TV version of a high-bitrate video (`MediaItem.tv`). */
+/** A TV version of a video: a plain MP4 (`MediaItem.tv`). */
 export interface TvRendition {
   /** '/api/items/<id>/tv?v=<version>' (ranges, a real length; seek with currentTime). */
   url: string;

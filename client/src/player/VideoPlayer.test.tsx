@@ -1059,6 +1059,53 @@ describe('subtitles', () => {
     expect(control('Subtitles: English')).toBeTruthy();
   });
 
+  // The Many Adventures of Winnie the Pooh (MKV, DTS) with its plain MP4 TV version: played as
+  // a file from the saved position, its Serbian track as it is (the file's own times, no
+  // shift), showing from the start and after a seek.
+  it('shows the subtitles on the TV version of an MKV with DTS, unshifted', async () => {
+    localStorage.setItem('orcflix:subtitles', 'sr');
+    const pooh: MediaItem = {
+      ...movie,
+      id: 'pooh',
+      container: 'mkv',
+      videoCodec: 'h264',
+      videoProfile: 'High',
+      pixFmt: 'yuv420p',
+      audioCodec: 'dts',
+      playback: 'transcode',
+      subtitles: [{ ...sub('sr', 'sr', 'Serbian'), url: '/api/items/pooh/subtitles/sr.vtt' }],
+      tv: { url: '/api/items/pooh/tv?v=abc', width: 1792, height: 1080, bitrateKbps: 7300 },
+    };
+    const lgTv: CanPlayType = (type) => (/avc1|mp4a\.40/.test(type) ? 'probably' : '');
+    render(
+      <VideoPlayer
+        item={pooh}
+        startSec={600}
+        api={testApi({ source: 'http' })}
+        onClose={vi.fn()}
+        canPlay={lgTv}
+      />,
+    );
+    await flush();
+    const video = document.querySelector('video')!;
+    expect(player().getAttribute('data-mode')).toBe('tv');
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/tv?v=abc');
+    expect(trackEl('sr').getAttribute('src')).toBe('/api/items/pooh/subtitles/sr.vtt');
+    expect(mode('sr')).toBe('showing');
+    act(() => {
+      fireEvent(video, new Event('loadedmetadata'));
+      fireEvent(video, new Event('playing'));
+    });
+    expect(video.currentTime).toBe(600);
+    act(() => {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      vi.advanceTimersByTime(SEEK_COMMIT_MS);
+    });
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/tv?v=abc');
+    expect(trackEl('sr').getAttribute('src')).toBe('/api/items/pooh/subtitles/sr.vtt');
+    expect(mode('sr')).toBe('showing');
+  });
+
   // The LG TV logged subtitleMode "showing" at the start and "disabled" 3 s later: every
   // re-render handed <track> a new ref callback, and the old one's cleanup turned it off.
   it('keeps the track showing while the player re-renders', async () => {
