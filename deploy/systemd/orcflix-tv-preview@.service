@@ -1,8 +1,8 @@
 # OrcFlix TV browser build served by `vite preview --mode webos` (systemd *user* template unit).
 # The instance name is the port: orcflix-tv-preview@5173 serves http://<server-ip>:5173/.
 #
-# It serves client/dist-webos (build it first with `VITE_API_BASE=/ bunx vite build --mode webos`
-# in client/), proxies /api to the backend (orcflix-server on :3001) and restores Content-Length
+# It serves client/dist-webos (`bun run build` at the root writes it; only it:
+# `bun run --cwd client build:tv`), proxies /api to the backend (orcflix-server on :3001) and restores Content-Length
 # from X-Content-Length (client/api-proxy.ts).
 #
 # Install (as the user who owns the checkout, no sudo):

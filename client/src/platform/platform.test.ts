@@ -106,7 +106,9 @@ describe('HTTP data layer with an absolute API base (TV app)', () => {
   it('builds absolute stream and transcode URLs', () => {
     const { api } = tvApi([]);
     expect(api.streamUrl(item)).toBe(`${base}/api/items/clip/stream`);
-    expect(api.transcodeUrl(item, 61.7).startsWith(`${base}/api/items/clip/transcode?start=61&cid=`)).toBe(true);
+    expect(
+      api.transcodeUrl(item, 61.7).startsWith(`${base}/api/items/clip/transcode?start=61&cid=`),
+    ).toBe(true);
   });
 });
 

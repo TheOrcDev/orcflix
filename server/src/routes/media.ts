@@ -7,6 +7,7 @@ import type {
   EpisodeProgress,
   PlaybackProgress,
   ProgressUpdate,
+  RemuxStart,
   Series,
 } from '@orcflix/shared';
 import type { Catalog, CatalogEntry, SeriesEntry } from '../media/catalog.js';
@@ -35,6 +36,11 @@ export interface MediaDeps {
   readAheadMinBytesPerSec?: number;
   /** TV versions of high-bitrate videos (GET /items/:id/tv). */
   renditions?: RenditionService | null;
+  /**
+   * The video keyframe a remux of `ref` from `sec` starts at (see keyframeTime in
+   * media/ffmpeg.ts); null if unknown. Without it, GET /items/:id/remux-start echoes `at`.
+   */
+  keyframeTime?: ((ref: string, sec: number, minSec?: number) => Promise<number | null>) | null;
 }
 
 /**
@@ -118,10 +124,19 @@ function page<T>(list: T[], q: { limit?: string; offset?: string }): T[] {
  * Declares the optional ?start= (seconds) and ?video=copy (remux: keep the file's H.264/HEVC,
  * convert only the audio) for RPC; never rejects (see startSec; any other video = encode).
  */
-const transcodeQuery = validator('query', (q): { start?: string; video?: string; cid?: string } => ({
-  start: typeof q.start === 'string' ? q.start : undefined,
-  video: typeof q.video === 'string' ? q.video : undefined,
-  cid: typeof q.cid === 'string' ? q.cid : undefined,
+const transcodeQuery = validator(
+  'query',
+  (q): { start?: string; video?: string; cid?: string } => ({
+    start: typeof q.start === 'string' ? q.start : undefined,
+    video: typeof q.video === 'string' ? q.video : undefined,
+    cid: typeof q.cid === 'string' ? q.cid : undefined,
+  }),
+);
+
+/** Declares ?at= and the optional ?min= (seconds) of GET /items/:id/remux-start; never rejects. */
+const remuxStartQuery = validator('query', (q): { at: string; min?: string } => ({
+  at: typeof q.at === 'string' ? q.at : '0',
+  min: typeof q.min === 'string' ? q.min : undefined,
 }));
 
 /** Lenient: a non-negative number of seconds, clamped to the duration; else 0. */
@@ -254,6 +269,7 @@ export function mediaRoutes({
   readAhead,
   readAheadMinBytesPerSec = Infinity,
   renditions,
+  keyframeTime,
 }: MediaDeps) {
   /** Subtitle file versions already warned about (one warning per empty file). */
   const emptySubtitles = new Set<string>();
@@ -431,6 +447,33 @@ export function mediaRoutes({
         }
         disableIdleTimeout(c.env, c.req.raw);
         return new Response(result.body, { status: 200, headers });
+      })
+
+      // Where a remux (/transcode?video=copy) asked to start at ?at= really starts: a copied
+      // video starts at a keyframe, so the player uses this as the remux's start and as its
+      // offset (position, subtitles). ?min= (a forward seek) moves it to the first keyframe at
+      // or after min when the one at or before `at` is earlier. RemuxStart.
+      .get('/items/:id/remux-start', remuxStartQuery, async (c) => {
+        const entry = await catalog.entry(c.req.param('id'));
+        if (!entry || entry.item.kind !== 'video') return c.json(notFound('video'), 404);
+        const query = c.req.valid('query');
+        const at = startSec(query.at, entry.item.durationSec);
+        const rawMin = query.min === undefined ? Number.NaN : Number(query.min);
+        const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : undefined;
+        const codec = entry.item.videoCodec;
+        const copyable = !!codec && COPYABLE_VIDEO.has(codec);
+        const keyframe =
+          at > 0 && copyable && keyframeTime
+            ? await keyframeTime(entry.ref, at, min).catch(() => null)
+            : null;
+        if (at > 0 && copyable && keyframe === null) {
+          console.warn(`remux-start ${entry.item.id}: no keyframe found near ${at} s`);
+        }
+        const body: RemuxStart =
+          keyframe === null
+            ? { startSec: at, exact: at === 0 }
+            : { startSec: Math.round(keyframe * 1000) / 1000, exact: true };
+        return c.json(body, 200);
       })
 
       // A sidecar subtitle as WebVTT (SRT and MicroDVD converted, legacy encodings decoded to

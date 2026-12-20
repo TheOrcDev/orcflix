@@ -12,6 +12,7 @@ import { Icon } from '../components/Icon';
 import { formatClock } from '../components/format';
 import type { OrcflixApi } from '../data/api';
 import { isBackKey, mediaKey } from '../nav/keys';
+import { watchPlayback } from '../platform/diagnostics';
 import type { CanPlayType } from './capabilities';
 import { MODE_LABELS, PlaybackController, type PlaybackFailure } from './playback';
 import { playerControls } from './player-controls';
@@ -30,7 +31,7 @@ interface VideoPlayerProps {
   item: MediaItem;
   startSec: number;
   api: Pick<OrcflixApi, 'streamUrl' | 'transcodeUrl' | 'saveProgress' | 'subtitleText'> &
-    Partial<Pick<OrcflixApi, 'tvUrl'>>;
+    Partial<Pick<OrcflixApi, 'tvUrl' | 'remuxStart'>>;
   // Gets a promise that settles once the final position is saved.
   onClose: (saved: Promise<void>) => void;
   // Episodes: the one after this (null at the end of a season or series).
@@ -87,8 +88,18 @@ export function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    return video ? controller.attach(video) : undefined;
-  }, [controller]);
+    if (!video) return;
+    // The TV build logs what the picture does (see watchPlayback).
+    const unwatch = watchPlayback(video, () => {
+      const { mode, offset } = controller.getState();
+      return { item: item.id, mode, offset };
+    });
+    const detach = controller.attach(video);
+    return () => {
+      detach();
+      unwatch();
+    };
+  }, [controller, item.id]);
 
   const seek = (direction: 1 | -1, repeat: boolean) => {
     controller.seekBy(accelerator.next(direction, repeat));

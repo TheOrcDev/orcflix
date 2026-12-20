@@ -458,13 +458,18 @@ describe('fallback when the player cannot play the file', () => {
   // An older LG TV: H.264/AAC only.
   const oldTv: CanPlayType = (type) => (/avc1|mp4a\.40/.test(type) ? 'probably' : '');
 
-  function play(item: MediaItem, startSec = 0, canPlay: CanPlayType | null = oldTv) {
+  function play(
+    item: MediaItem,
+    startSec = 0,
+    canPlay: CanPlayType | null = oldTv,
+    overrides: Parameters<typeof testApi>[0] = {},
+  ) {
     const onClose = vi.fn<(saved: Promise<void>) => void>();
     render(
       <VideoPlayer
         item={item}
         startSec={startSec}
-        api={testApi()}
+        api={testApi(overrides)}
         onClose={onClose}
         canPlay={canPlay}
       />,
@@ -487,6 +492,12 @@ describe('fallback when the player cannot play the file', () => {
     return { video, onClose, fail, press };
   }
 
+  // A remux from a position first asks the server for its keyframe (an async answer).
+  const settle = () =>
+    act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
   // A <video> that never gets a frame and never says why (what the TV did).
   const stall = () =>
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
@@ -497,7 +508,7 @@ describe('fallback when the player cannot play the file', () => {
       return new Promise<void>(() => {});
     });
 
-  it('falls back to a remux, then a transcode, when the file shows no frame', () => {
+  it('falls back to a remux, then a transcode, when the file shows no frame', async () => {
     stall();
     const { video } = play(sampleMovie, 125);
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/stream');
@@ -508,6 +519,7 @@ describe('fallback when the player cannot play the file', () => {
     act(() => {
       vi.advanceTimersByTime(1 + STREAM_TEARDOWN_MS);
     });
+    await settle();
     // Same spot: the resume position, video copied, audio converted.
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=125&video=copy');
     expect(player().getAttribute('data-mode')).toBe('remux');
@@ -555,13 +567,96 @@ describe('fallback when the player cannot play the file', () => {
     expect(video.getAttribute('src')).toBe('/api/items/gx324/tv?v=abc');
   });
 
-  it('falls back from the TV version to the file, then remux and transcode', () => {
+  it('falls back from the TV version to the file, then remux and transcode', async () => {
     const { video, fail } = play(gopro, 30, lgTv);
     fail(4);
     expect(video.getAttribute('src')).toBe('/api/items/gx324/stream');
     expect(document.querySelector('.player-fallback')?.textContent).toContain('original file');
     fail(4);
+    await settle();
     expect(video.getAttribute('src')).toBe('/api/items/gx324/transcode?start=30&video=copy');
+  });
+
+  // The Many Adventures of Winnie the Pooh as probed: H.264 High in MKV with DTS, keyframes
+  // up to ~10 s apart. The LG TV gets a remux (it decodes the video, not the DTS).
+  const bluray: MediaItem = {
+    ...direct,
+    id: 'pooh',
+    title: 'Pooh',
+    durationSec: 4439.3,
+    container: 'mkv',
+    videoCodec: 'h264',
+    videoProfile: 'High',
+    pixFmt: 'yuv420p',
+    audioCodec: 'dts',
+    playback: 'transcode',
+    subtitles: [
+      {
+        id: 'sr1',
+        lang: 'sr',
+        label: 'Serbian',
+        format: 'srt',
+        url: '/api/items/pooh/subtitles/sr1.vtt',
+      },
+    ],
+  };
+  const keyframes = [56.3, 66.316, 76.4, 84.4, 90.1];
+
+  it('starts a remux at the keyframe the server names, with subtitles shifted to match', async () => {
+    const asked: Array<[number, number | undefined]> = [];
+    const { video, press } = play(bluray, 75, lgTv, {
+      source: 'http',
+      remuxStart: async (_item, at, min) => {
+        asked.push([at, min]);
+        const startSec =
+          min === undefined
+            ? Math.max(...keyframes.filter((t) => t <= at))
+            : Math.min(...keyframes.filter((t) => t >= min));
+        return { startSec, exact: true };
+      },
+    });
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    // Nothing loads until the server says where the remux starts.
+    expect(video.getAttribute('src')).toBeNull();
+    await settle();
+    expect(asked).toEqual([[75, undefined]]);
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=66.316&video=copy');
+    expect(document.querySelector('track')?.getAttribute('src')).toBe(
+      '/api/items/pooh/subtitles/sr1.vtt?shift=66.316',
+    );
+    // 10 s in (76.316 s): a forward seek to 86.316 s must not land back before 77.316 s.
+    act(() => {
+      // A picture (jsdom's videoWidth is 0, which the no-frame guard takes for a black one).
+      Object.defineProperty(video, 'videoWidth', { value: 1792, configurable: true });
+      video.currentTime = 10;
+      fireEvent(video, new Event('playing'));
+      fireEvent(video, new Event('timeupdate'));
+    });
+    press('ArrowRight');
+    act(() => {
+      vi.advanceTimersByTime(STREAM_SEEK_COMMIT_MS + STREAM_RELOAD_COOLDOWN_MS);
+    });
+    await settle();
+    act(() => {
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+    });
+    await settle();
+    expect(asked[1]).toEqual([86.316, 77.316]);
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=84.4&video=copy');
+    expect(document.querySelector('track')?.getAttribute('src')).toBe(
+      '/api/items/pooh/subtitles/sr1.vtt?shift=84.4',
+    );
+  });
+
+  it('starts a remux where it was asked when the server cannot say', async () => {
+    const { video } = play(bluray, 75, lgTv, {
+      remuxStart: async () => {
+        throw new Error('offline');
+      },
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await settle();
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=75&video=copy');
   });
 
   it('leaves the file out, not the TV version, when the file failed here before', () => {
@@ -593,7 +688,7 @@ describe('fallback when the player cannot play the file', () => {
     localStorage.clear();
   });
 
-  it('reloads a playing file once after its connection drops, without remembering it', () => {
+  it('reloads a playing file once after its connection drops, without remembering it', async () => {
     localStorage.clear();
     const { video, fail } = play(sampleMovie);
     act(() => {
@@ -606,6 +701,7 @@ describe('fallback when the player cannot play the file', () => {
     expect(player().getAttribute('data-mode')).toBe('direct');
     // Still down: on to the remux, which plays.
     fail(2);
+    await settle();
     expect(video.getAttribute('src')).toBe(
       '/api/items/sampleMovie/transcode?start=1999&video=copy',
     );
@@ -626,7 +722,7 @@ describe('fallback when the player cannot play the file', () => {
     localStorage.clear();
   });
 
-  it('moves to a remux at the target when a direct seek snaps back, without remembering it', () => {
+  it('moves to a remux at the target when a direct seek snaps back, without remembering it', async () => {
     localStorage.clear();
     const { video, press } = play(sampleMovie);
     act(() => {
@@ -645,6 +741,7 @@ describe('fallback when the player cannot play the file', () => {
       fireEvent(video, new Event('timeupdate'));
       vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
     });
+    await settle();
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=610&video=copy');
     expect(player().getAttribute('data-mode')).toBe('remux');
     act(() => {

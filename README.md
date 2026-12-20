@@ -152,7 +152,7 @@ Run from the repo root:
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `bun run dev`                                              | Server (`bun --watch`) and Vite client together.                                     |
 | `bun run dev:client`                                       | Only Vite; its `/api` proxy goes to `ORCFLIX_API` (default `http://localhost:3001`). |
-| `bun run build`                                            | Type-check everything, emit the server's API types, build the client.                |
+| `bun run build`                                            | Type-check, emit the server's API types, build the client and its TV build.          |
 | `bun run test`                                             | `bun test` in `server/`, Vitest in `client/`, tests in `webos/`.                     |
 | `bun run lint` / `bun run format`                          | ESLint + Prettier check / fix.                                                       |
 | `bun run start:prod`                                       | The API for the TV on `0.0.0.0:3001`, no watcher.                                    |

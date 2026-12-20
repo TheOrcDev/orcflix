@@ -20,7 +20,11 @@ const NO_TRACKS: SubtitleTrack[] = [];
 // TV app without crossorigin on the <video>, whose stream routes don't send CORS headers.
 function isSameOriginUrl(url: string): boolean {
   if (url.startsWith('/')) return true;
-  if (typeof window === 'undefined' || !window.location?.origin || window.location.origin === 'null') {
+  if (
+    typeof window === 'undefined' ||
+    !window.location?.origin ||
+    window.location.origin === 'null'
+  ) {
     return false;
   }
   try {
@@ -30,10 +34,12 @@ function isSameOriginUrl(url: string): boolean {
   }
 }
 
+// The server shifts the cues by the stream's offset (to the millisecond: a remux's offset is
+// the keyframe it starts at, see PlaybackController.snapRemux).
 function directSubtitleUrl(url: string, offsetSec: number): string {
   if (!(offsetSec > 0)) return url;
   const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}shift=${Math.floor(offsetSec)}`;
+  return `${url}${sep}shift=${Math.round(offsetSec * 1000) / 1000}`;
 }
 
 export function useSubtitles(

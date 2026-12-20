@@ -18,6 +18,8 @@ export const STREAM_SEEK_COMMIT_MS = 1200;
 export const STREAM_RELOAD_COOLDOWN_MS = 1500;
 export const STREAM_TEARDOWN_MS = 150;
 export const NO_VIDEO_FRAME_MS = 1500;
+// How long a remux waits for the server to say which keyframe it starts at (see snapRemux).
+export const REMUX_START_TIMEOUT_MS = 7000;
 // A session that never got this far does not create a Continue Watching entry.
 const MIN_SAVE_SEC = 1;
 // A source that shows no frame by then counts as failed and the next one in the plan is tried
@@ -36,7 +38,7 @@ export const START_TIMEOUT_MS: Record<PlaybackMode, number> = {
 export const SEEK_CHECK_MS = 8000;
 
 export type PlaybackApi = Pick<OrcflixApi, 'streamUrl' | 'transcodeUrl' | 'saveProgress'> &
-  Partial<Pick<OrcflixApi, 'tvUrl'>>;
+  Partial<Pick<OrcflixApi, 'tvUrl' | 'remuxStart'>>;
 
 // Sources that are files with a length: played from 0 and seeked with currentTime.
 export const isFileMode = (mode: PlaybackMode) => mode === 'direct' || mode === 'tv';
@@ -44,7 +46,8 @@ export const isFileMode = (mode: PlaybackMode) => mode === 'direct' || mode === 
 export interface PlaybackSource {
   mode: PlaybackMode;
   url: string;
-  // Real file position of the stream's time 0: the transcode `start`, 0 for direct play.
+  // Real file position of the stream's time 0: the transcode `start` (whole seconds; a remux's
+  // to the millisecond, the keyframe it starts at), 0 for direct play.
   offset: number;
 }
 
@@ -59,7 +62,8 @@ export function playbackSource(
 ): PlaybackSource {
   if (mode === 'direct') return { mode, url: api.streamUrl(item), offset: 0 };
   if (mode === 'tv') return { mode, url: api.tvUrl?.(item) ?? item.tv?.url ?? '', offset: 0 };
-  const offset = Math.max(0, Math.floor(startSec));
+  const start = Math.max(0, startSec);
+  const offset = mode === 'remux' ? Math.round(start * 1000) / 1000 : Math.floor(start);
   return { mode, url: api.transcodeUrl(item, offset, mode === 'remux'), offset };
 }
 
@@ -135,6 +139,9 @@ export class PlaybackController {
   // Brief pause after tearing down <video> before assigning a new stream src.
   private loadTimer: ReturnType<typeof setTimeout> | undefined;
   private videoFrameTimer: ReturnType<typeof setTimeout> | undefined;
+  // Each load() takes a new number; a load still waiting (teardown, remux start) whose number
+  // is no longer the latest gives up.
+  private loadToken = 0;
   private lastStreamLoadAt = -Infinity;
   private started = false;
   // A playing file's connection dropped and it was loaded again (see fail): whatever fails
@@ -254,8 +261,6 @@ export class PlaybackController {
       clearInterval(this.saveTimer);
       clearTimeout(this.startTimer);
       clearTimeout(this.loadTimer);
-    clearTimeout(this.videoFrameTimer);
-    this.videoFrameTimer = undefined;
       clearTimeout(this.videoFrameTimer);
       this.videoFrameTimer = undefined;
       if (this.video === video) this.video = null;
@@ -392,15 +397,18 @@ export class PlaybackController {
     this.switchTo(next, check.target, {});
   }
 
-  // Seeks a remux or transcode: a new stream from `target`.
+  // Seeks a remux or transcode: a new stream from `target`. A remux starts at a keyframe;
+  // seeking forward, one past where it plays now (or the seek would go nowhere).
   private restartStream(target: number) {
     const video = this.video;
     if (!video) return;
     const wasPlaying = !video.paused;
+    const from = this.position();
+    const minSec = target > from + 1 ? from + 1 : undefined;
     this.switching = true;
     this.source = playbackSource(this.options.item, target, this.options.api, this.source.mode);
     this.seekTarget = null;
-    this.load(video, wasPlaying);
+    this.load(video, wasPlaying, minSec);
     this.sync({ buffering: true });
   }
 
@@ -414,32 +422,65 @@ export class PlaybackController {
     return true;
   }
 
-  // Point the <video> at the current source and watch that it starts.
-  private load(video: HTMLVideoElement, play = true) {
+  // Point the <video> at the current source and watch that it starts. A remux from a position
+  // first learns the keyframe it starts at (snapRemux); `minSec` is passed on to it.
+  private load(video: HTMLVideoElement, play = true, minSec?: number) {
     this.started = false;
     clearTimeout(this.startTimer);
     clearTimeout(this.loadTimer);
     clearTimeout(this.videoFrameTimer);
     this.videoFrameTimer = undefined;
-    const mode = this.source.mode;
-    const url = this.source.url;
-    const hadSrc = this.teardownVideo(video);
+    const token = ++this.loadToken;
+    const current = () => !this.closed && this.video === video && this.loadToken === token;
+    const breath = this.teardownVideo(video) && !isFileMode(this.source.mode);
     const assign = () => {
-      if (this.closed || this.video !== video || this.source.url !== url) return;
+      if (!current()) return;
+      const { mode, url } = this.source;
       if (!isFileMode(mode)) this.lastStreamLoadAt = Date.now();
       this.startTimer = setTimeout(() => this.startTimedOut(mode, url), START_TIMEOUT_MS[mode]);
       video.src = url;
       if (play) this.playVideo();
     };
-    if (hadSrc && !isFileMode(mode)) {
-      this.loadTimer = setTimeout(assign, STREAM_TEARDOWN_MS);
-    } else {
-      assign();
+    const snapped = this.snapRemux(minSec, current);
+    if (!snapped) {
+      if (breath) this.loadTimer = setTimeout(assign, STREAM_TEARDOWN_MS);
+      else assign();
+      return;
     }
+    const pause =
+      breath &&
+      new Promise<void>((resolve) => {
+        this.loadTimer = setTimeout(resolve, STREAM_TEARDOWN_MS);
+      });
+    void Promise.all([snapped, pause]).then(assign);
   }
 
-  // On some LG NetCast TVs, a remux (video=copy) stream can play audio while the hardware
-  // H.264 decoder renders black (videoWidth stays 0). Fall back to full transcode once.
+  // A copied video can only start at a keyframe, up to a GOP (often ~10 s) before the position
+  // asked for. The server says which one; the remux starts there and that becomes `offset`,
+  // so the position and the subtitles (shifted by `offset`) match the picture. Unknown (an
+  // older server, a timeout): the position asked for. null: nothing to ask.
+  private snapRemux(minSec: number | undefined, current: () => boolean): Promise<void> | null {
+    const { item, api } = this.options;
+    const at = this.source.offset;
+    if (this.source.mode !== 'remux' || !(at > 0) || !api.remuxStart) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), REMUX_START_TIMEOUT_MS);
+    });
+    return Promise.race([api.remuxStart(item, at, minSec), timeout])
+      .then((found) => {
+        const start = found?.startSec;
+        if (!current() || start === undefined || !Number.isFinite(start) || start < 0) return;
+        if (start !== at) this.source = playbackSource(item, start, api, 'remux');
+        this.sync();
+      })
+      .catch((error: unknown) => console.warn('[orcflix] remux start unknown', error))
+      .finally(() => clearTimeout(timer));
+  }
+
+  // A remux whose picture never decodes while its sound plays: fall back to a full transcode.
+  // Only where the player reports videoWidth 0 for it; LG NetCast (Chrome/120) reports the
+  // stream's size even then (seen 2026-12-20), so there this guard does not fire.
   private watchVideoFrame(video: HTMLVideoElement) {
     if (this.closed || this.source.mode !== 'remux') return;
     if (video.videoWidth > 0) {
@@ -457,7 +498,12 @@ export class PlaybackController {
     if (video.readyState >= 2 && !this.videoFrameTimer) {
       this.videoFrameTimer = setTimeout(() => {
         this.videoFrameTimer = undefined;
-        if (this.closed || this.video !== video || this.source.url !== url || this.source.mode !== 'remux') {
+        if (
+          this.closed ||
+          this.video !== video ||
+          this.source.url !== url ||
+          this.source.mode !== 'remux'
+        ) {
           return;
         }
         if (video.videoWidth === 0 && (video.readyState >= 2 || video.currentTime > 0)) {
@@ -537,7 +583,8 @@ export class PlaybackController {
 
   private playVideo() {
     const video = this.video;
-    if (!video) return;
+    // No source yet (a load waiting for its remux start): it plays once it has one.
+    if (!video || !video.getAttribute('src')) return;
     const url = this.source.url;
     // play() also rejects when a new source interrupts it or autoplay is blocked: the UI shows
     // paused. Any other rejection (NotSupportedError: no usable source) is this source failing.

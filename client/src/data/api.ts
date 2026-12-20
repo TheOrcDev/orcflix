@@ -5,6 +5,7 @@ import type {
   LibraryTile,
   MediaItem,
   PlaybackProgress,
+  RemuxStart,
   Series,
   SubtitleTrack,
 } from '@orcflix/shared';
@@ -33,7 +34,11 @@ export interface OrcflixApi {
   // Plain URLs for <video>/<img src>, not fetched as JSON.
   streamUrl(item: MediaItem): string;
   // `copyVideo`: a remux (the file's H.264/HEVC kept, only the audio converted to AAC).
+  // `startSec` in whole seconds; a remux's to the millisecond (a keyframe, see remuxStart).
   transcodeUrl(item: MediaItem, startSec: number, copyVideo?: boolean): string;
+  // The keyframe a remux asked to start at `atSec` really starts at (its start and offset);
+  // `minSec`: a forward seek, which must not land before it.
+  remuxStart(item: MediaItem, atSec: number, minSec?: number): Promise<RemuxStart>;
   // The TV version of a high-bitrate video (only when item.tv is set).
   tvUrl(item: MediaItem): string;
   photoUrl(item: MediaItem): string;
@@ -171,9 +176,20 @@ export function createHttpApi(rpc: ApiClient = client, base: string = apiBase): 
         c.api.items[':id'].transcode.$url({
           param: { id: media.id },
           query: {
-            start: String(Math.floor(startSec)),
+            start: String(copyVideo ? Math.round(startSec * 1000) / 1000 : Math.floor(startSec)),
             ...(copyVideo ? { video: 'copy' } : {}),
             cid: CLIENT_ID,
+          },
+        }),
+      ),
+    remuxStart: (media, atSec, minSec) =>
+      json<RemuxStart>(
+        `/api/items/${media.id}/remux-start`,
+        item['remux-start'].$get({
+          param: { id: media.id },
+          query: {
+            at: String(Math.round(atSec * 1000) / 1000),
+            ...(minSec !== undefined ? { min: String(Math.round(minSec * 1000) / 1000) } : {}),
           },
         }),
       ),

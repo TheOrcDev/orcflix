@@ -216,7 +216,8 @@ export function createMockApi(): OrcflixApi {
     streamUrl: (item) => `/api/items/${item.id}/stream`,
     tvUrl: (item) => item.tv?.url ?? `/api/items/${item.id}/tv`,
     transcodeUrl: (item, startSec, copyVideo) =>
-      `/api/items/${item.id}/transcode?start=${Math.floor(startSec)}${copyVideo ? '&video=copy' : ''}`,
+      `/api/items/${item.id}/transcode?start=${copyVideo ? Math.round(startSec * 1000) / 1000 : Math.floor(startSec)}${copyVideo ? '&video=copy' : ''}`,
+    remuxStart: async (_item, atSec) => ({ startSec: atSec, exact: false }),
     photoUrl: (item) => item.posterUrl,
     subtitleText: async () => 'WEBVTT\n',
   };

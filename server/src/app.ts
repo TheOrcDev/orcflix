@@ -12,7 +12,7 @@ import { createDriveSource } from './drive/index.js';
 import { Catalog } from './media/catalog.js';
 import { isMediaPath, MediaActivity } from './media/activity.js';
 import { CachedSource } from './media/cached-source.js';
-import { keyframeOffset, Limiter, type FfmpegTools } from './media/ffmpeg.js';
+import { keyframeOffset, keyframeTime, Limiter, type FfmpegTools } from './media/ffmpeg.js';
 import { MediaCache, type MediaCacheOptions } from './media/media-cache.js';
 import { RenditionService, type RenditionOptions } from './media/renditions.js';
 import { LocalFolderSource } from './media/local-source.js';
@@ -268,6 +268,11 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
         readAhead,
         readAheadMinBytesPerSec: (config.readAheadMinMbit * 1e6) / 8,
         renditions,
+        // A player waiting to seek: not queued behind scans and posters (the shared limiter).
+        keyframeTime: async (ref, sec, minSec) => {
+          const input = await source?.ffmpegInput(ref);
+          return input ? keyframeTime(config.ffprobePath, input, sec, minSec) : null;
+        },
       },
       opts.clientLog,
     ),

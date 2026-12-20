@@ -56,7 +56,7 @@ After pulling updates to the main checkout, run `systemctl --user restart orcfli
 
 The TV can also open OrcFlix in its web browser at `http://<server-ip>/`, without the packaged app. That path uses three pieces, and all of them must start at boot:
 
-1. The TV build, built for a same-origin API: in `client/`, `VITE_API_BASE=/ bunx vite build --mode webos` (writes `client/dist-webos`).
+1. The TV build, built for a same-origin API: `bun run build` at the root writes it (the client's `build:tv`, `VITE_API_BASE=/ vite build --mode webos`, into `client/dist-webos`) next to `client/dist`, so the two never drift apart; `bun run --cwd client build:tv` rebuilds only it. (The packaged app, `bun run webos:build`, stages its own build elsewhere.) A stale `dist-webos` keeps serving old player code to the TV's browser.
 2. `vite preview --mode webos` serving it on `0.0.0.0:<port>`, run by the systemd **user** template unit `orcflix-tv-preview@<port>`. It proxies `/api` to `127.0.0.1:3001` and restores `Content-Length` from `X-Content-Length` (`client/api-proxy.ts`). It starts after `orcflix-server`, restarts on failure and runs with `--bypass-lock`, so you can run more than one port (for example 5173 and 5174).
 3. Port 80 on the LAN interface redirected to 5173 with one iptables `nat PREROUTING` rule. The **system** oneshot unit `orcflix-port80` adds it at boot and removes it on stop. It does not use `iptables.service`, `iptables-save` or `netfilter-persistent`, which restore a whole saved ruleset and would clobber Docker's NAT rules.
 

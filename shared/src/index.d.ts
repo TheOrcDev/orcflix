@@ -216,6 +216,17 @@ export interface ProgressUpdate {
   durationSec: number;
 }
 
+/**
+ * GET /api/items/:id/remux-start?at=<sec>[&min=<sec>]: where a remux (/transcode?video=copy)
+ * asked to start at `at` really starts, the time of a video keyframe (a copied video can only
+ * start at one). Pass it as the remux's `start` and use it as the stream's offset. `at` itself
+ * when the item is not remuxed or no keyframe was found (`exact` false).
+ */
+export interface RemuxStart {
+  startSec: number;
+  exact: boolean;
+}
+
 /** One Continue Watching entry (GET /api/progress): the progress plus its item. */
 export interface ContinueWatching extends PlaybackProgress {
   item: MediaItem;

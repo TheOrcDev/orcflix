@@ -76,7 +76,9 @@ describe('HTTP data layer', () => {
   it('builds same-origin media paths for the default client', () => {
     const api = createHttpApi(createClient('/'));
     expect(api.streamUrl(item)).toBe('/api/items/go%20pro/stream');
-    expect(api.transcodeUrl(item, 0)).toMatch(/^\/api\/items\/go%20pro\/transcode\?start=0&cid=[a-z0-9-]+$/i);
+    expect(api.transcodeUrl(item, 0)).toMatch(
+      /^\/api\/items\/go%20pro\/transcode\?start=0&cid=[a-z0-9-]+$/i,
+    );
     expect(api.photoUrl(item)).toBe('/api/items/go%20pro/stream');
   });
 });

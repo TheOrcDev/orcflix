@@ -189,3 +189,58 @@ export async function keyframeOffset(
   }
   return best;
 }
+
+/** How far past `sec` keyframeTime looks for one at or after `minSec`. */
+export const KEYFRAME_SCAN_SEC = 30;
+
+/**
+ * Time of the video keyframe a remux asked to start at `sec` really starts at: the last one at
+ * or before `sec`; with `minSec` (a forward seek must move forward), the first one at or after
+ * `minSec` when that one is earlier. null if none is found in time. ffprobe seeks like ffmpeg
+ * and is stopped as soon as the answer is known, so usually only one packet is read.
+ */
+export async function keyframeTime(
+  ffprobePath: string,
+  input: string,
+  sec: number,
+  minSec?: number,
+  timeoutMs = 6_000,
+): Promise<number | null> {
+  if (!(sec > 0)) return 0;
+  const min = minSec !== undefined && Number.isFinite(minSec) ? minSec : -Infinity;
+  const proc = Bun.spawn(
+    [
+      ffprobePath,
+      ...['-v', 'error', '-select_streams', 'v:0'],
+      ...['-read_intervals', `${sec.toFixed(3)}%+${KEYFRAME_SCAN_SEC}`],
+      ...['-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', input],
+    ],
+    { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' },
+  );
+  const timer = setTimeout(() => proc.kill('SIGKILL'), Math.max(1, Math.ceil(timeoutMs)));
+  let found: number | null = null;
+  try {
+    const decoder = new TextDecoder();
+    let rest = '';
+    search: for await (const chunk of proc.stdout) {
+      rest += decoder.decode(chunk, { stream: true });
+      const lines = rest.split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) {
+        const [pts, flags] = line.trim().split(',');
+        const t = Number(pts);
+        if (!flags?.includes('K') || pts === '' || !Number.isFinite(t)) continue;
+        if (t >= min) {
+          found = t;
+          break search;
+        }
+      }
+    }
+  } catch {
+    found = null;
+  } finally {
+    clearTimeout(timer);
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+  }
+  return found;
+}

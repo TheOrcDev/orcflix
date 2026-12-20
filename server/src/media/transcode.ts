@@ -69,6 +69,26 @@ export type VideoMode = 'encode' | 'copy';
 /** Video codecs (ffprobe names) that can be copied into the fragmented MP4 as they are. */
 export const COPYABLE_VIDEO = new Set(['h264', 'hevc']);
 
+/**
+ * A remux seeks to `start + COPY_SEEK_NUDGE_SEC`. A copied video can only start at a keyframe,
+ * and ffmpeg seeks 0.13 s before the asked time when the video has B-frames: asked for a
+ * keyframe's exact time (what GET /items/:id/remux-start returns), it would land on the
+ * keyframe before it, a whole GOP early. The nudge keeps it on the keyframe asked for.
+ */
+export const COPY_SEEK_NUDGE_SEC = 0.25;
+
+/** The input-side seek: accurate for an encode, keyframe-aligned for a remux (see below). */
+function seekArgs(startSec: number, copy: boolean): string[] {
+  if (!(startSec > 0)) return [];
+  if (!copy) return ['-ss', startSec.toFixed(3)];
+  // A remux starts at the keyframe at or before the seek point, audio included
+  // (-noaccurate_seek): both tracks begin together at the stream's time 0. Without it the
+  // audio was cut at `start` while the video began up to a GOP (~10 s) earlier, and the MP4
+  // muxer filled the gap by stretching the first AAC frame over it; LG TVs then played the
+  // sound with a black picture.
+  return ['-ss', (startSec + COPY_SEEK_NUDGE_SEC).toFixed(3), '-noaccurate_seek'];
+}
+
 /** ffmpeg arguments for a fragmented-MP4 stream (video encoded or copied, AAC audio) from `startSec`. */
 export function transcodeArgs(
   input: string,
@@ -82,7 +102,7 @@ export function transcodeArgs(
         'copy',
         // HEVC in MP4: the 'hvc1' tag is what Safari/webOS/Chromium accept ('hev1' is not).
         ...(video.codec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
-        // A copy starts at the keyframe before `start`: make that time 0 of the stream.
+        // A copy starts at the keyframe at or before `start`: make that time 0 of the stream.
         '-avoid_negative_ts',
         'make_zero',
       ]
@@ -114,7 +134,7 @@ export function transcodeArgs(
     '-loglevel',
     'error',
     '-nostdin',
-    ...(startSec > 0 ? ['-ss', startSec.toFixed(3)] : []),
+    ...seekArgs(startSec, copy),
     // Remote input (Drive, through the loopback proxy): ride out dropped connections.
     ...(/^https?:\/\//.test(input)
       ? ['-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5']
