@@ -56,6 +56,10 @@ async function json<T>(path: string, request: Promise<Response>): Promise<T> {
 // hc's $url needs an absolute base (the TV app's server origin). The same-origin client ('/')
 // throws there, so build it on a placeholder origin and keep the path ($path skips encoding).
 const placeholder = createClient('http://same-origin.invalid');
+const CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().slice(0, 12)
+    : Math.random().toString(36).slice(2, 14);
 
 function mediaUrl(rpc: ApiClient, build: (c: ApiClient) => URL): string {
   try {
@@ -169,6 +173,7 @@ export function createHttpApi(rpc: ApiClient = client, base: string = apiBase): 
           query: {
             start: String(Math.floor(startSec)),
             ...(copyVideo ? { video: 'copy' } : {}),
+            cid: CLIENT_ID,
           },
         }),
       ),

@@ -132,11 +132,22 @@ export function VideoPlayer({
   const [liftByLine] = useState(() => !liftsCuesWithCss());
   const lifted = liftByLine && visible;
   useEffect(() => {
-    for (const [id, el] of trackEls.current) {
-      if (!el.track) continue;
-      el.track.mode = id === selected ? 'showing' : 'disabled';
-      if (liftByLine) liftCues(el, lifted);
-    }
+    const apply = () => {
+      for (const [id, el] of trackEls.current) {
+        if (!el.track) continue;
+        el.track.mode = id === selected ? 'showing' : 'disabled';
+        if (liftByLine) liftCues(el, lifted);
+      }
+    };
+    apply();
+    const video = videoRef.current;
+    if (!video) return;
+    video.addEventListener('loadedmetadata', apply);
+    video.addEventListener('canplay', apply);
+    return () => {
+      video.removeEventListener('loadedmetadata', apply);
+      video.removeEventListener('canplay', apply);
+    };
   }, [selected, sources, offset, state.mode, liftByLine, lifted]);
   const selectedRef = useRef(selected);
   const liftedRef = useRef(lifted);
@@ -287,6 +298,7 @@ export function VideoPlayer({
             src={sources[track.id]}
             srcLang={srcLang(track)}
             label={track.label}
+            default={track.id === selected}
             data-track={track.id}
           />
         ))}

@@ -17,7 +17,7 @@ import { proxyRangeResponse } from '../media/remote-range.js';
 import type { ReadAhead } from '../media/read-ahead.js';
 import type { RenditionService } from '../media/renditions.js';
 import type { RemoteFile, StreamCache } from '../media/stream-cache.js';
-import { convertSubtitle } from '../media/subtitles.js';
+import { convertSubtitle, shiftWebVtt } from '../media/subtitles.js';
 import type { MediaSource } from '../media/source.js';
 import { COPYABLE_VIDEO, type Transcoder, type VideoMode } from '../media/transcode.js';
 import type { ProgressStore } from '../progress.js';
@@ -53,6 +53,12 @@ export function disableIdleTimeout(env: unknown, req: Request): void {
  * Returns undefined when the client cannot be identified (e.g. direct app.request() in tests).
  */
 export function transcodeClientKey(env: unknown, req: Request, itemId: string): string | undefined {
+  try {
+    const cid = new URL(req.url).searchParams.get('cid')?.trim();
+    if (cid) return `cid:${cid}:${itemId}`;
+  } catch {
+    // Fall through to IP-based key.
+  }
   const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
   if (forwarded) return `${forwarded}:${itemId}`;
   const server = env as { requestIP?: (req: Request) => { address?: string } | null } | undefined;
@@ -112,9 +118,10 @@ function page<T>(list: T[], q: { limit?: string; offset?: string }): T[] {
  * Declares the optional ?start= (seconds) and ?video=copy (remux: keep the file's H.264/HEVC,
  * convert only the audio) for RPC; never rejects (see startSec; any other video = encode).
  */
-const transcodeQuery = validator('query', (q): { start?: string; video?: string } => ({
+const transcodeQuery = validator('query', (q): { start?: string; video?: string; cid?: string } => ({
   start: typeof q.start === 'string' ? q.start : undefined,
   video: typeof q.video === 'string' ? q.video : undefined,
+  cid: typeof q.cid === 'string' ? q.cid : undefined,
 }));
 
 /** Lenient: a non-negative number of seconds, clamped to the duration; else 0. */
@@ -438,7 +445,9 @@ export function mediaRoutes({
         if (!entry || !track || !source) return c.json(notFound('subtitle'), 404);
         const st = await source.stat(track.ref);
         if (!st) return c.json(notFound('subtitle'), 404);
-        const etag = etagFor(`${st.version}-${track.id}`);
+        const rawShift = Number(c.req.query('shift') ?? 0);
+        const shift = Number.isFinite(rawShift) && rawShift > 0 ? rawShift : 0;
+        const etag = etagFor(`${st.version}-${track.id}${shift > 0 ? `-s${shift}` : ''}`);
         const headers = {
           'content-type': 'text/vtt; charset=utf-8',
           'cache-control': 'public, max-age=3600, must-revalidate',
@@ -464,7 +473,8 @@ export function mediaRoutes({
             `subtitles ${entry.item.id} "${entry.item.title}": ${track.name} has no cues (${kind}), serving an empty track`,
           );
         }
-        return new Response(vtt, { status: 200, headers });
+        const body = shift > 0 ? shiftWebVtt(vtt, shift) : vtt;
+        return new Response(body, { status: 200, headers });
       })
 
       // Continue Watching (see continueWatching); positions for items no longer in the

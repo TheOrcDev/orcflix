@@ -17,6 +17,7 @@ export const SEEK_COMMIT_MS = 500;
 export const STREAM_SEEK_COMMIT_MS = 1200;
 export const STREAM_RELOAD_COOLDOWN_MS = 1500;
 export const STREAM_TEARDOWN_MS = 150;
+export const NO_VIDEO_FRAME_MS = 1500;
 // A session that never got this far does not create a Continue Watching entry.
 const MIN_SAVE_SEC = 1;
 // A source that shows no frame by then counts as failed and the next one in the plan is tried
@@ -133,6 +134,7 @@ export class PlaybackController {
   private startTimer: ReturnType<typeof setTimeout> | undefined;
   // Brief pause after tearing down <video> before assigning a new stream src.
   private loadTimer: ReturnType<typeof setTimeout> | undefined;
+  private videoFrameTimer: ReturnType<typeof setTimeout> | undefined;
   private lastStreamLoadAt = -Infinity;
   private started = false;
   // A playing file's connection dropped and it was loaded again (see fail): whatever fails
@@ -199,19 +201,25 @@ export class PlaybackController {
       on('loadedmetadata', () => {
         if (this.pendingStart > 0) video.currentTime = this.pendingStart;
         this.pendingStart = 0;
+        this.watchVideoFrame(video);
         this.sync();
       }),
       on('durationchange', () => this.sync()),
       on('timeupdate', () => {
         this.checkSeek();
+        this.watchVideoFrame(video);
         this.sync();
       }),
       on('play', () => this.sync({ paused: false })),
       // A frame is here: this source works (the start watchdog stops).
-      on('loadeddata', () => this.markStarted()),
+      on('loadeddata', () => {
+        this.markStarted();
+        this.watchVideoFrame(video);
+      }),
       on('playing', () => {
         this.switching = false;
         this.markStarted();
+        this.watchVideoFrame(video);
         this.sync({ paused: false, buffering: false });
       }),
       on('pause', () => {
@@ -246,6 +254,10 @@ export class PlaybackController {
       clearInterval(this.saveTimer);
       clearTimeout(this.startTimer);
       clearTimeout(this.loadTimer);
+    clearTimeout(this.videoFrameTimer);
+    this.videoFrameTimer = undefined;
+      clearTimeout(this.videoFrameTimer);
+      this.videoFrameTimer = undefined;
       if (this.video === video) this.video = null;
     };
   }
@@ -305,6 +317,8 @@ export class PlaybackController {
     clearInterval(this.saveTimer);
     clearTimeout(this.startTimer);
     clearTimeout(this.loadTimer);
+    clearTimeout(this.videoFrameTimer);
+    this.videoFrameTimer = undefined;
     const position = this.ended ? this.state.duration : (this.seekTarget ?? this.position());
     const saved = this.save(position);
     const video = this.video;
@@ -405,6 +419,8 @@ export class PlaybackController {
     this.started = false;
     clearTimeout(this.startTimer);
     clearTimeout(this.loadTimer);
+    clearTimeout(this.videoFrameTimer);
+    this.videoFrameTimer = undefined;
     const mode = this.source.mode;
     const url = this.source.url;
     const hadSrc = this.teardownVideo(video);
@@ -419,6 +435,35 @@ export class PlaybackController {
       this.loadTimer = setTimeout(assign, STREAM_TEARDOWN_MS);
     } else {
       assign();
+    }
+  }
+
+  // On some LG NetCast TVs, a remux (video=copy) stream can play audio while the hardware
+  // H.264 decoder renders black (videoWidth stays 0). Fall back to full transcode once.
+  private watchVideoFrame(video: HTMLVideoElement) {
+    if (this.closed || this.source.mode !== 'remux') return;
+    if (video.videoWidth > 0) {
+      clearTimeout(this.videoFrameTimer);
+      this.videoFrameTimer = undefined;
+      return;
+    }
+    const url = this.source.url;
+    if (video.currentTime > 0.5) {
+      clearTimeout(this.videoFrameTimer);
+      this.videoFrameTimer = undefined;
+      this.fail('The video picture could not be decoded.');
+      return;
+    }
+    if (video.readyState >= 2 && !this.videoFrameTimer) {
+      this.videoFrameTimer = setTimeout(() => {
+        this.videoFrameTimer = undefined;
+        if (this.closed || this.video !== video || this.source.url !== url || this.source.mode !== 'remux') {
+          return;
+        }
+        if (video.videoWidth === 0 && (video.readyState >= 2 || video.currentTime > 0)) {
+          this.fail('The video picture could not be decoded.');
+        }
+      }, NO_VIDEO_FRAME_MS);
     }
   }
 
@@ -454,6 +499,8 @@ export class PlaybackController {
   private fail(reason: string, code = 0) {
     if (this.closed || this.state.error) return;
     clearTimeout(this.startTimer);
+    clearTimeout(this.videoFrameTimer);
+    this.videoFrameTimer = undefined;
     if (code === 2 && this.started && isFileMode(this.source.mode) && !this.reloadedAfterDrop) {
       this.reloadedAfterDrop = true;
       console.warn(

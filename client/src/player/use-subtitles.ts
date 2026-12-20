@@ -18,16 +18,41 @@ const NO_TRACKS: SubtitleTrack[] = [];
 // (pre-shifted to the stream's `offset` so <track> never needs in-place cue mutation).
 // Fetching the WebVTT ourselves (the route has open CORS) lets <track> load it from the packaged
 // TV app without crossorigin on the <video>, whose stream routes don't send CORS headers.
-export function useSubtitles(item: MediaItem, api: Pick<OrcflixApi, 'subtitleText'>, offset = 0) {
+function isSameOriginUrl(url: string): boolean {
+  if (url.startsWith('/')) return true;
+  if (typeof window === 'undefined' || !window.location?.origin || window.location.origin === 'null') {
+    return false;
+  }
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function directSubtitleUrl(url: string, offsetSec: number): string {
+  if (!(offsetSec > 0)) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}shift=${Math.floor(offsetSec)}`;
+}
+
+export function useSubtitles(
+  item: MediaItem,
+  api: Pick<OrcflixApi, 'subtitleText'> & Partial<Pick<OrcflixApi, 'source'>>,
+  offset = 0,
+) {
   const tracks = item.subtitles ?? NO_TRACKS;
   const [selected, setSelected] = useState(
     () => defaultTrack(tracks, loadSubtitleChoice(), isSubtitlesOff(item.id))?.id ?? OFF,
   );
   const [rawTexts, setRawTexts] = useState<Record<string, string>>({});
+  const useDirectUrl = api.source === 'http';
 
   useEffect(() => {
     const track = tracks.find((t) => t.id === selected);
-    if (!track || rawTexts[track.id] !== undefined) return;
+    if (!track) return;
+    if (useDirectUrl && isSameOriginUrl(track.url)) return;
+    if (rawTexts[track.id] !== undefined) return;
     let cancelled = false;
     api
       .subtitleText(item, track)
@@ -39,16 +64,20 @@ export function useSubtitles(item: MediaItem, api: Pick<OrcflixApi, 'subtitleTex
     return () => {
       cancelled = true;
     };
-  }, [api, item, tracks, selected, rawTexts]);
+  }, [api, item, tracks, selected, rawTexts, useDirectUrl]);
 
   const sources = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const [id, text] of Object.entries(rawTexts)) {
-      const shifted = offset > 0 ? shiftWebVtt(text, offset) : text;
-      out[id] = `data:text/vtt;charset=utf-8,${encodeURIComponent(shifted)}`;
+    for (const track of tracks) {
+      if (useDirectUrl && isSameOriginUrl(track.url) && track.id === selected) {
+        out[track.id] = directSubtitleUrl(track.url, offset);
+      } else if (rawTexts[track.id] !== undefined) {
+        const shifted = offset > 0 ? shiftWebVtt(rawTexts[track.id], offset) : rawTexts[track.id];
+        out[track.id] = `data:text/vtt;charset=utf-8,${encodeURIComponent(shifted)}`;
+      }
     }
     return out;
-  }, [rawTexts, offset]);
+  }, [tracks, selected, rawTexts, offset, useDirectUrl]);
 
   const choose = useCallback(
     (id: string) => {

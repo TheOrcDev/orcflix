@@ -542,3 +542,54 @@ export function toWebVtt(
   if (format !== 'vtt' && isMicroDvd(text)) return microDvdToVtt(text, videoFps).vtt;
   return format === 'vtt' ? normalizeVtt(text) : srtToVtt(text);
 }
+
+const VTT_CUE_TIMING =
+  /^((?:\d+:)?\d{2}:\d{2}\.\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}\.\d{3})(.*)$/;
+
+function parseVttSeconds(stamp: string): number {
+  const parts = stamp.split(":");
+  const sec = Number(parts.pop());
+  const min = Number(parts.pop());
+  const hr = parts.length > 0 ? Number(parts.pop()) : 0;
+  return hr * 3600 + min * 60 + sec;
+}
+
+function formatVttSeconds(sec: number): string {
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const m = totalMin % 60;
+  const h = Math.floor(totalMin / 60);
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  const p3 = (n: number) => String(n).padStart(3, "0");
+  return p2(h) + ":" + p2(m) + ":" + p2(s) + "." + p3(ms);
+}
+
+export function shiftWebVtt(vtt: string, offsetSec: number): string {
+  if (!(offsetSec > 0)) return vtt;
+  const normalized = vtt.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const blocks = normalized.split(/\n{2,}/);
+  const out: string[] = [];
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    const lines = block.split("\n");
+    const timingIndex = lines.findIndex((line) => VTT_CUE_TIMING.test(line.trim()));
+    if (timingIndex < 0) {
+      out.push(block);
+      continue;
+    }
+    const match = VTT_CUE_TIMING.exec(lines[timingIndex].trim())!;
+    const start = parseVttSeconds(match[1]);
+    const end = parseVttSeconds(match[2]);
+    const settings = match[3];
+    const newStartMs = Math.max(0, Math.round((start - offsetSec) * 1000));
+    const newEndMs = Math.round((end - offsetSec) * 1000);
+    if (newEndMs <= newStartMs) continue;
+    lines[timingIndex] =
+      formatVttSeconds(newStartMs / 1000) + " --> " + formatVttSeconds(newEndMs / 1000) + settings;
+    out.push(lines.join("\n"));
+  }
+  return out.join("\n\n") + "\n";
+}
