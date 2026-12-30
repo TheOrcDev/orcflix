@@ -279,8 +279,19 @@ describe('media cache in the app (fake Drive)', () => {
   }
 
   it('serves a copied video from disk with a real length, ranges and ffmpeg reading it locally', async () => {
-    const { app, source, item } = await start(new MediaActivity(1000, () => 0));
+    let now = 0;
+    const { app, source, item } = await start(new MediaActivity(1000, () => now));
     try {
+      await Bun.sleep(20);
+      await app.mediaCache!.idle();
+      // Scanning does not download whole videos: the first play streams from Drive.
+      expect(app.mediaCache!.status().files).toBe(0);
+      const first = await app.app.request(`/api/items/${item.id}/stream`, {
+        headers: { range: 'bytes=0-99' },
+      });
+      expect(first.status).toBe(206);
+      expect(Buffer.from(await first.arrayBuffer())).toEqual(clip.subarray(0, 100));
+      now = 5000;
       await Bun.sleep(20);
       await app.mediaCache!.idle();
       expect(app.mediaCache!.status().files).toBe(1);
@@ -308,8 +319,12 @@ describe('media cache in the app (fake Drive)', () => {
     let now = 0;
     const activity = new MediaActivity(1000, () => now);
     activity.touch();
-    const { app, source } = await start(activity);
+    const { app, source, item } = await start(activity);
     try {
+      const res = await app.app.request(`/api/items/${item.id}/stream`, {
+        headers: { range: 'bytes=0-99' },
+      });
+      await res.arrayBuffer();
       await Bun.sleep(100);
       expect(app.mediaCache!.status().files).toBe(0);
       now = 5000;

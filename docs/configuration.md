@@ -35,16 +35,18 @@ OrcFlix is configured with environment variables. The server reads them from `se
 
 See [google-drive.md](google-drive.md) for the setup and how the caches work.
 
-| Variable                 | Default     | What it does                                                                                                              |
-| ------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `DRIVE_CLIENT_ID`        | none        | OAuth client id (type "Desktop app"). Required for `drive`.                                                               |
-| `DRIVE_CLIENT_SECRET`    | none        | Its client secret. Keep it in `server/.env` only.                                                                         |
-| `DRIVE_ROOT_FOLDER_NAME` | `My Videos` | Name of the Drive folder that is the library root. Set this (or the id) to your folder.                                   |
-| `DRIVE_ROOT_FOLDER_ID`   | none        | The root folder's id; wins over the name.                                                                                 |
-| `DRIVE_API_CONCURRENCY`  | `4`         | Drive API calls at once while scanning.                                                                                   |
-| `STREAM_CACHE_MB`        | `4096`      | Disk cap for the stream cache (the start and end of every video and the bytes at each resume position). `0` turns it off. |
-| `MEDIA_CACHE_GB`         | `400`       | Disk cap (GiB) for whole copies of Drive videos, served like local files. `0` turns it off.                               |
-| `READAHEAD_MIN_MBIT`     | `32`        | Videos at or above this bitrate are read from Drive on two connections. `0` turns it off.                                 |
+| Variable                  | Default        | What it does                                                                                                                                                                                     |
+| ------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DRIVE_CLIENT_ID`         | none           | OAuth client id (type "Desktop app"). Required for `drive`.                                                                                                                                      |
+| `DRIVE_CLIENT_SECRET`     | none           | Its client secret. Keep it in `server/.env` only.                                                                                                                                                |
+| `DRIVE_ROOT_FOLDER_NAME`  | `My Videos`    | Name of the Drive folder that is the library root. Set this (or the id) to your folder.                                                                                                          |
+| `DRIVE_ROOT_FOLDER_ID`    | none           | The root folder's id; wins over the name.                                                                                                                                                        |
+| `DRIVE_API_CONCURRENCY`   | `4`            | Drive API calls at once while scanning.                                                                                                                                                          |
+| `STREAM_CACHE_MB`         | `4096`         | Disk cap for the stream cache (the start and end of every video and the bytes at each resume position). `0` turns it off.                                                                        |
+| `MEDIA_CACHE_GB`          | `400`          | Disk cap (GiB) for whole copies of Drive videos, served like local files. `0` turns it off.                                                                                                      |
+| `ORCFLIX_CACHE_MAX_BYTES` | `100000000000` | Combined cap in bytes for `media-cache`, `renditions` and `stream-cache` (100 GB). Least recently used files that are not being read or written are evicted. `0` stores nothing in these caches. |
+| `MEDIA_CACHE_PREFETCH`    | `0`            | `1` restores copying every Drive video and making every TV version after scans, within the combined cap. By default only videos someone played are copied.                                       |
+| `READAHEAD_MIN_MBIT`      | `32`           | Videos at or above this bitrate are read from Drive on two connections. `0` turns it off.                                                                                                        |
 
 ## Client (Vite)
 

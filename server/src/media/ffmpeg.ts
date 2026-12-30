@@ -1,12 +1,33 @@
 import type { PosterShape } from '@orcflix/shared';
 import { redact } from '../drive/redact.js';
+import { pinProcessInputs } from './cache-budget.js';
 
 /**
  * Run a command with Bun.spawn and return its stdout. Rejects on a non-zero exit, a
  * missing binary or the timeout (the process is killed), with stderr in the message.
  * `timeoutMs` may be fractional; it is rounded up.
  */
-export async function run(cmd: string, args: string[], timeoutMs = 60_000): Promise<string> {
+export async function run(
+  cmd: string,
+  args: string[],
+  timeoutMs = 60_000,
+  signal?: AbortSignal,
+): Promise<string> {
+  const release = pinProcessInputs(args);
+  try {
+    return await runPinned(cmd, args, timeoutMs, signal);
+  } finally {
+    release();
+  }
+}
+
+async function runPinned(
+  cmd: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) throw new Error(`${cmd} aborted: cache size limit`);
   const proc = Bun.spawn([cmd, ...args], {
     stdin: 'ignore',
     stdout: 'pipe',
@@ -15,11 +36,20 @@ export async function run(cmd: string, args: string[], timeoutMs = 60_000): Prom
     // clip's rendition gets 128.4 * 6000) threw before ffmpeg even started.
     timeout: Math.max(1, Math.ceil(timeoutMs)),
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const abort = () => proc.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
+  let stdout: string;
+  let stderr: string;
+  let code: number;
+  try {
+    [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
   if (code !== 0) {
     const why = proc.signalCode ? `killed by ${proc.signalCode}` : `exit ${code}`;
     // stderr can name the input URL (the loopback proxy's secret path): redact it.
@@ -205,6 +235,21 @@ export async function keyframeTime(
   sec: number,
   minSec?: number,
   timeoutMs = 6_000,
+): Promise<number | null> {
+  const release = pinProcessInputs([input]);
+  try {
+    return await keyframeTimePinned(ffprobePath, input, sec, minSec, timeoutMs);
+  } finally {
+    release();
+  }
+}
+
+async function keyframeTimePinned(
+  ffprobePath: string,
+  input: string,
+  sec: number,
+  minSec: number | undefined,
+  timeoutMs: number,
 ): Promise<number | null> {
   if (!(sec > 0)) return 0;
   const min = minSec !== undefined && Number.isFinite(minSec) ? minSec : -Infinity;

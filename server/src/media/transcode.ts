@@ -1,4 +1,5 @@
 import { redact } from '../drive/redact.js';
+import { pinProcessInputs } from './cache-budget.js';
 import type { StreamContainer } from '@orcflix/shared';
 
 /**
@@ -221,6 +222,27 @@ export class Transcoder {
     video?: StreamOptions,
     key?: string,
   ): Promise<TranscodeResult> {
+    const release = pinProcessInputs([input]);
+    let launched = false;
+    try {
+      const result = await this.startPinned(input, startSec, signal, video, key, (proc) => {
+        launched = true;
+        void proc.exited.then(release, release);
+      });
+      return result;
+    } finally {
+      if (!launched) release();
+    }
+  }
+
+  private async startPinned(
+    input: string,
+    startSec: number,
+    signal?: AbortSignal,
+    video?: StreamOptions,
+    key?: string,
+    launched?: (proc: Bun.Subprocess) => void,
+  ): Promise<TranscodeResult> {
     if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };
     // A seek from the same client on the same item supersedes its previous stream immediately,
     // freeing its slot and killing ffmpeg without waiting for the old TCP socket to tear down.
@@ -234,6 +256,7 @@ export class Transcoder {
       stderr: 'pipe',
     });
     this.running.add(proc);
+    launched?.(proc);
     let stderr = '';
     void (async () => {
       const decoder = new TextDecoder();

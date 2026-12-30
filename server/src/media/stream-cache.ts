@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { CacheBudget } from './cache-budget.js';
 import type { ByteRange } from './range.js';
 import type { RangeOpener } from './remote-range.js';
 
@@ -173,6 +174,8 @@ export interface StreamCacheOptions {
   keyframeOffset?: (ref: string, sec: number) => Promise<number | null>;
   /** A saved position is cached this long after the last save (default 30 s). */
   resumeDelayMs?: number;
+  /** Shared disk cap across all video caches. */
+  budget?: CacheBudget;
 }
 
 /** Bytes before the resume keyframe also kept (players may start a little earlier). */
@@ -224,6 +227,16 @@ export class StreamCache {
   constructor(private readonly opts: StreamCacheOptions) {
     this.tails = new TailPrefetch(opts.open, { tailBytes: opts.tailBytes });
     this.ready = opts.maxBytes > 0 ? this.load() : Promise.resolve();
+    opts.budget?.onRemoved((file) => {
+      if (path.dirname(file) === path.resolve(this.opts.dir)) this.forget(path.basename(file));
+    });
+  }
+
+  private forget(name: string): void {
+    const entry = this.index.get(name);
+    if (!entry) return;
+    this.index.delete(name);
+    this.total -= entry.size;
   }
 
   /** How much of the start of `file` to keep. */
@@ -278,6 +291,11 @@ export class StreamCache {
   private touch(name: string) {
     const entry = this.index.get(name);
     if (!entry) return;
+    if (this.opts.budget) {
+      entry.usedAt = Date.now();
+      this.opts.budget.use(path.join(this.opts.dir, name));
+      return;
+    }
     entry.usedAt = Date.now();
     const at = new Date(entry.usedAt);
     utimes(path.join(this.opts.dir, name), at, at).catch(() => {});
@@ -295,6 +313,13 @@ export class StreamCache {
   async lookup(file: RemoteFile, range: ByteRange): Promise<Segment | null> {
     await this.ready;
     const { head, tail } = this.names(file);
+    if (this.opts.budget) {
+      const { base } = this.names(file);
+      for (const name of [...this.index.keys()]) {
+        if (name.startsWith(base + '.') && !this.opts.budget.exists(path.join(this.opts.dir, name)))
+          this.forget(name);
+      }
+    }
     const h = this.index.get(head);
     if (h && h.size > 0 && h.size <= file.size && range.start < h.size) {
       this.touch(head);
@@ -451,6 +476,10 @@ export class StreamCache {
     // Background fills only use free room; a play may evict older files.
     const need = (needHead ? wanted - have : 0) + (needTail ? TAIL_BYTES : 0);
     if (!urgent && this.total + need > this.opts.maxBytes) return;
+    if (!urgent && this.opts.budget) {
+      const status = this.opts.budget.status();
+      if (status.bytes + status.reserved + need > status.maxBytes) return;
+    }
     const headEnd = wanted - 1;
     let head: Uint8Array | null = null;
     if (needHead) {
@@ -465,7 +494,7 @@ export class StreamCache {
       for (const name of [...this.index.keys()]) {
         if (name.startsWith(names.refPrefix) && name !== names.tail) await this.remove(name);
       }
-      await this.write(names.head, head);
+      await this.write(names.head, head, urgent);
     }
     if (!needTail) return;
     head ??= new Uint8Array(
@@ -479,7 +508,7 @@ export class StreamCache {
       AbortSignal.timeout(FILL_TIMEOUT_MS),
     );
     if (!seg) throw new Error('could not read the tail from the source');
-    await this.write(names.tail, new Uint8Array(await seg.data.arrayBuffer()));
+    await this.write(names.tail, new Uint8Array(await seg.data.arrayBuffer()), urgent);
   }
 
   /**
@@ -519,15 +548,33 @@ export class StreamCache {
     );
   }
 
-  private async write(name: string, bytes: Uint8Array): Promise<void> {
+  private async write(name: string, bytes: Uint8Array, evict = true): Promise<void> {
     if (bytes.byteLength > this.opts.maxBytes) return;
     const file = path.join(this.opts.dir, name);
     const part = `${file}.${process.pid}.part`;
-    await writeFile(part, bytes, { mode: 0o600 });
-    await rename(part, file);
-    this.index.set(name, { size: bytes.byteLength, usedAt: Date.now() });
-    this.total += bytes.byteLength;
-    this.fills++;
+    const budget = this.opts.budget;
+    const reservation = budget?.reserve([part], Math.ceil(bytes.byteLength / 4096) * 4096, {
+      evict,
+      protect: [file],
+    });
+    if (budget && !reservation) return;
+    try {
+      // Don't replace a segment that a response is still reading.
+      if (budget?.inUse(file)) return;
+      await writeFile(part, bytes, { mode: 0o600 });
+      if (budget?.inUse(file)) return;
+      await rename(part, file);
+      this.forget(name);
+      this.index.set(name, { size: bytes.byteLength, usedAt: Date.now() });
+      this.total += bytes.byteLength;
+      this.fills++;
+      budget?.touch(file);
+    } finally {
+      if (budget) {
+        await rm(part, { force: true });
+        reservation?.release();
+      }
+    }
     await this.evict(name);
   }
 
@@ -535,7 +582,7 @@ export class StreamCache {
   private async evict(keep: string): Promise<void> {
     if (this.total <= this.opts.maxBytes) return;
     const byAge = [...this.index.entries()]
-      .filter(([name]) => name !== keep)
+      .filter(([name]) => name !== keep && !this.opts.budget?.inUse(path.join(this.opts.dir, name)))
       .sort((a, b) => a[1].usedAt - b[1].usedAt);
     for (const [name] of byAge) {
       if (this.total <= this.opts.maxBytes) break;
@@ -546,9 +593,10 @@ export class StreamCache {
   private async remove(name: string): Promise<void> {
     const entry = this.index.get(name);
     if (!entry) return;
-    this.index.delete(name);
-    this.total -= entry.size;
-    await rm(path.join(this.opts.dir, name), { force: true });
+    this.forget(name);
+    const file = path.join(this.opts.dir, name);
+    if (this.opts.budget) this.opts.budget.discard(file);
+    else await rm(file, { force: true });
   }
 }
 

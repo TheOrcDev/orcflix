@@ -138,6 +138,8 @@ All settings are environment variables in `server/.env` and `webos/.env`. The mo
 | `DATABASE_URL`                                    | none               | Postgres for the category settings (else `categories.json`).    |
 | `STREAM_CACHE_MB`                                 | `4096`             | Stream cache cap (`0` = off).                                   |
 | `MEDIA_CACHE_GB`                                  | `400`              | Whole-copy media cache cap (`0` = off).                         |
+| `ORCFLIX_CACHE_MAX_BYTES`                         | `100000000000`     | Combined cap of all video caches, in bytes (LRU eviction).      |
+| `MEDIA_CACHE_PREFETCH`                            | `0`                | `1` = copy every Drive video, not only videos someone played.   |
 | `RENDITION_MIN_MBIT`                              | `20`               | Bitrate from which videos get a 1080p TV version (`0` = off).   |
 | `READAHEAD_MIN_MBIT`                              | `32`               | Bitrate from which Drive reads use two connections (`0` = off). |
 | `API_BASE`                                        | none (required)    | The backend URL compiled into the TV app.                       |

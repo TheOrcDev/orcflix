@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MediaItem, TvRendition } from '@orcflix/shared';
+import {
+  CacheScope,
+  newCacheScope,
+  type CacheBudget,
+  type CacheReservation,
+} from './cache-budget.js';
 import { run } from './ffmpeg.js';
 import { videoIsDirect } from './probe.js';
 
@@ -69,6 +76,10 @@ export interface RenditionOptions {
   minBytesPerSec: number;
   /** A local path of the file (the media cache's copy), or null while there is none. */
   localInput: (ref: string) => Promise<string | null>;
+  /** Shared disk cap across all video caches. */
+  budget?: CacheBudget;
+  /** Only make renditions of videos someone played. */
+  onDemand?: boolean;
   /** Encodes wait while this is true (default: never). */
   isBusy?: () => boolean;
   pollMs?: number;
@@ -97,12 +108,29 @@ export class RenditionService {
   private queue: string[] = [];
   private working: Promise<void> | null = null;
   private current: string | null = null;
+  private readonly requested = new Set<string>();
+  private readonly evicted = new Set<string>();
+  private reservation: CacheReservation | null = null;
   /** Renditions made / failed (tests, diagnostics). */
   made = 0;
   failures = 0;
 
   constructor(private readonly opts: RenditionOptions) {
     this.ready = opts.minBytesPerSec > 0 ? this.load() : Promise.resolve();
+    opts.budget?.onRemoved((file) => {
+      if (path.dirname(file) !== path.resolve(this.opts.dir)) return;
+      const name = path.basename(file);
+      if (!name.endsWith('.mp4') || name.endsWith('.part.mp4')) return;
+      const base = name.slice(0, -4);
+      this.done.delete(base);
+      this.evicted.add(base);
+      for (const t of this.targets.values()) {
+        if (this.base(t) === base) {
+          delete t.item.tv;
+          this.requested.delete(t.ref);
+        }
+      }
+    });
   }
 
   private log(m: string) {
@@ -176,8 +204,21 @@ export class RenditionService {
 
   /** The finished rendition's file for an item at `version`, or null. */
   file(item: Pick<MediaItem, 'id'>, version: string): { path: string; name: string } | null {
-    const done = this.done.get(`${item.id}-${sha16(version)}-f${RENDITION_FORMAT}`);
-    return done ? { path: this.full(done.name), name: done.name } : null;
+    const base = `${item.id}-${sha16(version)}-f${RENDITION_FORMAT}`;
+    const done = this.done.get(base);
+    if (!done) return null;
+    const file = this.full(done.name);
+    const budget = this.opts.budget;
+    if (budget && !budget.use(file)) {
+      this.done.delete(base);
+      for (const t of this.targets.values()) {
+        if (this.base(t) === base) delete t.item.tv;
+      }
+      const sidecar = this.full(`${base}.json`);
+      if (!budget.inUse(sidecar)) budget.discard(sidecar);
+      return null;
+    }
+    return { path: file, name: done.name };
   }
 
   /**
@@ -203,8 +244,14 @@ export class RenditionService {
       const base = this.base(t);
       keep.add(base);
       const done = this.done.get(base);
-      if (done) t.item.tv = this.tvOf(t, done);
-      else if (!this.queue.includes(t.ref) && this.current !== t.ref) this.queue.push(t.ref);
+      if (done) {
+        t.item.tv = this.tvOf(t, done);
+      } else {
+        // Earlier snapshots may still point at a rendition that was evicted.
+        if (this.opts.budget) delete t.item.tv;
+        const wanted = this.opts.onDemand ? this.requested.has(t.ref) : !this.evicted.has(base);
+        if (wanted && !this.queue.includes(t.ref) && this.current !== t.ref) this.queue.push(t.ref);
+      }
     }
     const current = this.current ? this.targets.get(this.current) : undefined;
     const making = current ? this.base(current) : null;
@@ -214,7 +261,8 @@ export class RenditionService {
       const part = name.includes('.part');
       if (keep.has(base) && (!part || base === making)) continue;
       if (!part) this.done.delete(base);
-      await rm(this.full(name), { force: true });
+      if (this.opts.budget) this.opts.budget.discard(this.full(name));
+      else await rm(this.full(name), { force: true });
     }
     this.queue = this.queue.filter((ref) => this.targets.has(ref));
     this.kick();
@@ -226,7 +274,14 @@ export class RenditionService {
    */
   prioritize(ref: string): void {
     const t = this.targets.get(ref);
-    if (!t || this.done.has(this.base(t)) || this.current === ref) return;
+    if (!t) {
+      // Deferred probes or an early play: remember the play for the next scan.
+      if (this.opts.onDemand) this.requested.add(ref);
+      return;
+    }
+    if (this.done.has(this.base(t)) || this.current === ref) return;
+    this.evicted.delete(this.base(t));
+    if (this.opts.onDemand) this.requested.add(ref);
     if (this.queue[0] !== ref) this.queue = [ref, ...this.queue.filter((r) => r !== ref)];
     this.kick();
   }
@@ -239,6 +294,8 @@ export class RenditionService {
   private kick() {
     this.working ??= this.work().finally(() => {
       this.working = null;
+      // A play may have queued a video just as the worker finished.
+      if (this.queue.length && this.opts.budget) this.kick();
     });
   }
 
@@ -247,21 +304,127 @@ export class RenditionService {
     for (let ref = this.queue.shift(); ref; ref = this.queue.shift()) {
       const t = this.targets.get(ref);
       if (!t || this.done.has(this.base(t))) continue;
-      // Only from a local copy: never a 60 Mbit/s read from Drive for this.
-      const input = await this.opts.localInput(ref);
-      if (!input || /^https?:/.test(input)) continue;
-      while (this.opts.isBusy?.()) await Bun.sleep(this.opts.pollMs ?? 5_000);
-      this.current = ref;
+      const scope = new CacheScope();
       try {
-        await this.make(t, input);
-      } catch (err) {
-        this.failures++;
-        this.warn(`renditions: ${t.item.title}: ${(err as Error).message}`);
+        const currentRef = ref;
+        await newCacheScope(scope, async () => {
+          // Normally only from a local copy: never a 60 Mbit/s read from Drive for this.
+          const input = await this.opts.localInput(currentRef);
+          if (!input || /^https?:/.test(input)) return;
+          this.current = currentRef;
+          while (this.opts.isBusy?.()) await Bun.sleep(this.opts.pollMs ?? 5_000);
+          const budget = this.opts.budget;
+          if (budget && !/^https?:/.test(input) && !budget.exists(input)) {
+            // Only cache inputs are checked here; local library files must still exist too.
+            if (!(await Bun.file(input).exists())) return;
+          }
+          try {
+            if (budget) await this.makeBudgeted(t, input, budget);
+            else await this.make(t, input);
+            this.requested.delete(currentRef);
+          } catch (err) {
+            this.failures++;
+            this.requested.delete(currentRef);
+            this.warn(`renditions: ${t.item.title}: ${(err as Error).message}`);
+          } finally {
+            this.current = null;
+          }
+        });
       } finally {
-        this.current = null;
+        scope.close();
       }
     }
   }
+
+  private async makeBudgeted(
+    t: RenditionTarget,
+    input: string,
+    budget: CacheBudget,
+  ): Promise<void> {
+    const base = this.base(t);
+    const d = t.durationSec ?? t.item.durationSec ?? 0;
+    const video = this.videoFor(t);
+    const overhead = 4 * 1024 * 1024;
+    const estimate =
+      video === 'copy'
+        ? t.size + Math.ceil((d * 192_000) / 8) + overhead
+        : Math.ceil((d * 10_160_000) / 8) + overhead;
+    const files = [
+      this.full(`${base}.part.mp4`),
+      this.full(`${base}.mp4`),
+      this.full(`${base}.json`),
+    ];
+    // Reserve an initial amount; extend it while encoding if the output grows beyond it.
+    const initial = Math.min(
+      Math.max(overhead, estimate),
+      budget.maxBytes,
+      video === 'copy' ? Infinity : Math.max(overhead, Math.ceil(t.size / 2)),
+    );
+    if (initial <= 0) return;
+    let reservation = budget.reserve(files, initial, { evict: true, protect: [input] });
+    let reserved = initial;
+    // The estimate may be too high for what is free: start smaller and grow while encoding.
+    if (!reservation) {
+      const status = budget.status();
+      const free = Math.floor(status.maxBytes - status.bytes - status.reserved);
+      if (free >= 64 * 1024 && free < initial) {
+        reservation = budget.reserve(files, free, { evict: false, protect: [input] });
+        if (reservation) reserved = free;
+      }
+    }
+    if (!reservation) {
+      this.warn(`renditions: ${t.item.title}: no room under the cache cap; skipped`);
+      return;
+    }
+    this.reservation = reservation;
+    const abort = new AbortController();
+    const check = () => {
+      try {
+        let written = 0;
+        for (const file of files) {
+          try {
+            const st = lstatSync(file);
+            written += Math.max(st.size, st.blocks > 0 ? st.blocks * 512 : 0);
+          } catch {
+            // Not created yet, or renamed.
+          }
+        }
+        if (written >= reserved * 0.8) {
+          const step = Math.max(16 * 1024 * 1024, Math.ceil(reserved * 0.5));
+          const next = Math.min(budget.maxBytes, written + step);
+          if (written < budget.maxBytes && reservation.extend(next)) reserved = next;
+          else if (written >= reserved) abort.abort();
+        }
+      } catch {
+        abort.abort();
+      }
+    };
+    const timer = setInterval(check, 250);
+    timer.unref?.();
+    this.encodeSignal = abort.signal;
+    try {
+      await this.make(t, input);
+      budget.touch(this.full(`${base}.mp4`));
+    } finally {
+      clearInterval(timer);
+      this.reservation = null;
+      this.encodeSignal = undefined;
+      // Remove incomplete output before releasing the reservation.
+      const done = this.done.get(base);
+      for (const file of files) {
+        if (done && !file.endsWith('.part.mp4')) continue;
+        try {
+          if (lstatSync(file).isFile()) await rm(file, { force: true });
+        } catch {
+          // Already gone.
+        }
+      }
+      reservation.release();
+      budget.enforce();
+    }
+  }
+
+  private encodeSignal: AbortSignal | undefined;
 
   /** The rendition of `t`: its video copied where it can be (an encode if the copy fails). */
   private async make(t: RenditionTarget, input: string): Promise<void> {
@@ -315,7 +478,7 @@ export class RenditionService {
     ];
     const cmd = this.opts.nice === false ? ffmpeg : ['nice', '-n', '19', ...ffmpeg];
     try {
-      await run(cmd[0], cmd.slice(1), Math.max(600_000, d * 6_000));
+      await run(cmd[0], cmd.slice(1), Math.max(600_000, d * 6_000), this.encodeSignal);
       const probe = JSON.parse(
         await run(this.opts.ffprobePath, [
           ...['-v', 'error', '-select_streams', 'v:0'],
