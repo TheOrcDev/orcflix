@@ -12,12 +12,13 @@ import { Icon } from '../components/Icon';
 import { formatClock } from '../components/format';
 import type { OrcflixApi } from '../data/api';
 import { isBackKey, mediaKey } from '../nav/keys';
+import { watchPlayback } from '../platform/diagnostics';
 import type { CanPlayType } from './capabilities';
 import { MODE_LABELS, PlaybackController, type PlaybackFailure } from './playback';
 import { playerControls } from './player-controls';
 import { createSeekAccelerator } from './seek';
 import { SubtitlePicker } from './SubtitlePicker';
-import { alignCues, liftCues, liftsCuesWithCss, srcLang } from './subtitles';
+import { liftCues, liftsCuesWithCss, srcLang } from './subtitles';
 import { UpNext } from './UpNext';
 import { useSubtitles } from './use-subtitles';
 import type { NextEpisode } from '../screens/episodes';
@@ -30,7 +31,7 @@ interface VideoPlayerProps {
   item: MediaItem;
   startSec: number;
   api: Pick<OrcflixApi, 'streamUrl' | 'transcodeUrl' | 'saveProgress' | 'subtitleText'> &
-    Partial<Pick<OrcflixApi, 'tvUrl'>>;
+    Partial<Pick<OrcflixApi, 'tvUrl' | 'remuxStart'>>;
   // Gets a promise that settles once the final position is saved.
   onClose: (saved: Promise<void>) => void;
   // Episodes: the one after this (null at the end of a season or series).
@@ -56,7 +57,7 @@ export function VideoPlayer({
   const [visible, setVisible] = useState(true);
   const visibleRef = useRef(true);
   const revealedByKey = useRef(false);
-  const subtitles = useSubtitles(item, api);
+  const subtitles = useSubtitles(item, api, state.offset);
   const [picking, setPicking] = useState(false);
   const trackEls = useRef(new Map<string, HTMLTrackElement>());
   const [hint, setHint] = useState<string | null>(null);
@@ -87,8 +88,18 @@ export function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    return video ? controller.attach(video) : undefined;
-  }, [controller]);
+    if (!video) return;
+    // The TV build logs what the picture does (see watchPlayback).
+    const unwatch = watchPlayback(video, () => {
+      const { mode, offset } = controller.getState();
+      return { item: item.id, mode, offset };
+    });
+    const detach = controller.attach(video);
+    return () => {
+      detach();
+      unwatch();
+    };
+  }, [controller, item.id]);
 
   const seek = (direction: 1 | -1, repeat: boolean) => {
     controller.seekBy(accelerator.next(direction, repeat));
@@ -124,26 +135,37 @@ export function VideoPlayer({
     controls.focus('play');
   }, [controls]);
 
-  // Show the chosen track, keep its cues on the stream's clock (see alignCues) and, where CSS
-  // can't, lift them over the controls while those show (see liftCues).
+  // Show the chosen track and, where CSS can't, lift cues over the controls while those show.
+  // Cues are pre-shifted to `state.offset` in useSubtitles and each <track> is keyed by
+  // mode + offset so Chromium always gets a clean TextTrack without stale/duplicate cues.
   const { selected, sources } = subtitles;
   const offset = state.offset;
   const [liftByLine] = useState(() => !liftsCuesWithCss());
   const lifted = liftByLine && visible;
   useEffect(() => {
-    for (const [id, el] of trackEls.current) {
-      if (!el.track) continue;
-      el.track.mode = id === selected ? 'showing' : 'disabled';
-      alignCues(el, offset);
-      if (liftByLine) liftCues(el, lifted);
-    }
-  }, [selected, sources, offset, liftByLine, lifted]);
-  const offsetRef = useRef(offset);
+    const apply = () => {
+      for (const [id, el] of trackEls.current) {
+        if (!el.track) continue;
+        el.track.mode = id === selected ? 'showing' : 'disabled';
+        if (liftByLine) liftCues(el, lifted);
+      }
+    };
+    apply();
+    const video = videoRef.current;
+    if (!video) return;
+    video.addEventListener('loadedmetadata', apply);
+    video.addEventListener('canplay', apply);
+    return () => {
+      video.removeEventListener('loadedmetadata', apply);
+      video.removeEventListener('canplay', apply);
+    };
+  }, [selected, sources, offset, state.mode, liftByLine, lifted]);
+  const selectedRef = useRef(selected);
   const liftedRef = useRef(lifted);
   useEffect(() => {
-    offsetRef.current = offset;
+    selectedRef.current = selected;
     liftedRef.current = lifted;
-  }, [offset, lifted]);
+  }, [selected, lifted]);
   const trackRef = useCallback((id: string, el: HTMLTrackElement | null) => {
     if (!el) {
       trackEls.current.delete(id);
@@ -151,17 +173,17 @@ export function VideoPlayer({
     }
     trackEls.current.set(id, el);
     const onLoad = () => {
-      alignCues(el, offsetRef.current);
+      if (el.track) el.track.mode = id === selectedRef.current ? 'showing' : 'disabled';
       if (liftedRef.current) liftCues(el, true);
     };
     el.addEventListener('load', onLoad);
     // React 19 calls this instead of ref(null) when the element goes.
     return () => {
       el.removeEventListener('load', onLoad);
+      if (el.track) el.track.mode = 'disabled';
       if (trackEls.current.get(id) === el) trackEls.current.delete(id);
     };
   }, []);
-
   const closePicker = useCallback(() => {
     setPicking(false);
     controls.focus('subtitles');
@@ -279,14 +301,14 @@ export function VideoPlayer({
             Firefox marks a track shown without a src as failed and never loads a src set
             on it later. */}
         {loadedTracks.map((track) => (
-          <track
-            key={track.id}
-            ref={(el) => trackRef(track.id, el)}
-            kind="subtitles"
+          <SubtitleTrackElement
+            key={`${track.id}:${state.mode}:${offset}`}
+            id={track.id}
+            attach={trackRef}
             src={sources[track.id]}
             srcLang={srcLang(track)}
             label={track.label}
-            data-track={track.id}
+            selected={track.id === selected}
           />
         ))}
       </video>
@@ -452,5 +474,37 @@ function PlayerError({
       </div>
       <p className="player-error-hint">Press Back to return.</p>
     </div>
+  );
+}
+
+// One <track>, with a ref callback that stays the same while it lives. A new function on every
+// render (an inline ref) made React run the old one's cleanup, which turns the track off, each
+// time the player re-rendered: subtitles went off a moment after they came on (LG TV, 2026-12-20).
+function SubtitleTrackElement({
+  id,
+  attach,
+  src,
+  srcLang,
+  label,
+  selected,
+}: {
+  id: string;
+  attach: (id: string, el: HTMLTrackElement | null) => (() => void) | undefined;
+  src: string | undefined;
+  srcLang: string | undefined;
+  label: string;
+  selected: boolean;
+}) {
+  const ref = useCallback((el: HTMLTrackElement | null) => attach(id, el), [attach, id]);
+  return (
+    <track
+      ref={ref}
+      kind="subtitles"
+      src={src}
+      srcLang={srcLang}
+      label={label}
+      default={selected}
+      data-track={id}
+    />
   );
 }

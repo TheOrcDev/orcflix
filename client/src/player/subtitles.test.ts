@@ -11,6 +11,7 @@ import {
   MAX_OFF_ITEMS,
   saveSubtitleChoice,
   setSubtitlesOff,
+  shiftWebVtt,
   srcLang,
 } from './subtitles';
 
@@ -188,5 +189,46 @@ describe('liftCues', () => {
     } finally {
       globalThis.CSS = saved;
     }
+  });
+});
+
+describe('shiftWebVtt', () => {
+  const sample = [
+    'WEBVTT',
+    '',
+    '1',
+    '00:00:10.000 --> 00:00:14.000',
+    'First line',
+    '',
+    '2',
+    '00:01:58.500 --> 00:02:03.250 align:center',
+    'Straddling resume point',
+    '',
+    '3',
+    '00:02:10.000 --> 00:02:15.000',
+    'After resume',
+    'Second line',
+    '',
+  ].join('\n');
+
+  it('returns the original VTT unchanged when offset is 0', () => {
+    expect(shiftWebVtt(sample, 0)).toBe(sample);
+  });
+
+  it('omits cues that ended before offset, clamps straddling cues to 0, and shifts later cues', () => {
+    const shifted = shiftWebVtt(sample, 120);
+    expect(shifted).not.toContain('First line');
+    expect(shifted).toContain(
+      '00:00:00.000 --> 00:00:03.250 align:center\nStraddling resume point',
+    );
+    expect(shifted).toContain('00:00:10.000 --> 00:00:15.000\nAfter resume\nSecond line');
+  });
+
+  it('handles MM:SS.mmm timestamps, CRLF endings, and cues ending exactly at offset', () => {
+    const crlf =
+      'WEBVTT\r\n\r\n00:10.000 --> 00:14.000\r\nExact end\r\n\r\n00:20.000 --> 00:24.500\r\nKept\r\n';
+    const shifted = shiftWebVtt(crlf, 14);
+    expect(shifted).not.toContain('Exact end');
+    expect(shifted).toContain('00:00:06.000 --> 00:00:10.500\nKept');
   });
 });

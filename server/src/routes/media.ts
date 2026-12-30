@@ -7,7 +7,9 @@ import type {
   EpisodeProgress,
   PlaybackProgress,
   ProgressUpdate,
+  RemuxStart,
   Series,
+  StreamContainer,
 } from '@orcflix/shared';
 import type { Catalog, CatalogEntry, SeriesEntry } from '../media/catalog.js';
 import { CONTINUE_MIN_SEC, upNextFor } from '../media/up-next.js';
@@ -17,9 +19,14 @@ import { proxyRangeResponse } from '../media/remote-range.js';
 import type { ReadAhead } from '../media/read-ahead.js';
 import type { RenditionService } from '../media/renditions.js';
 import type { RemoteFile, StreamCache } from '../media/stream-cache.js';
-import { convertSubtitle } from '../media/subtitles.js';
+import { convertSubtitle, shiftWebVtt } from '../media/subtitles.js';
 import type { MediaSource } from '../media/source.js';
-import { COPYABLE_VIDEO, type Transcoder, type VideoMode } from '../media/transcode.js';
+import {
+  CONTAINER_TYPES,
+  COPYABLE_VIDEO,
+  type Transcoder,
+  type VideoMode,
+} from '../media/transcode.js';
 import type { ProgressStore } from '../progress.js';
 
 export interface MediaDeps {
@@ -35,6 +42,11 @@ export interface MediaDeps {
   readAheadMinBytesPerSec?: number;
   /** TV versions of high-bitrate videos (GET /items/:id/tv). */
   renditions?: RenditionService | null;
+  /**
+   * The video keyframe a remux of `ref` from `sec` starts at (see keyframeTime in
+   * media/ffmpeg.ts); null if unknown. Without it, GET /items/:id/remux-start echoes `at`.
+   */
+  keyframeTime?: ((ref: string, sec: number, minSec?: number) => Promise<number | null>) | null;
 }
 
 /**
@@ -45,6 +57,25 @@ export interface MediaDeps {
 export function disableIdleTimeout(env: unknown, req: Request): void {
   const server = env as { timeout?: (req: Request, seconds: number) => void } | undefined;
   server?.timeout?.(req, 0);
+}
+
+/**
+ * Identifies the client requesting a transcode of `itemId`, so a seek from the same device
+ * immediately kills its previous ffmpeg instead of piling up overlapping streams.
+ * Returns undefined when the client cannot be identified (e.g. direct app.request() in tests).
+ */
+export function transcodeClientKey(env: unknown, req: Request, itemId: string): string | undefined {
+  try {
+    const cid = new URL(req.url).searchParams.get('cid')?.trim();
+    if (cid) return `cid:${cid}:${itemId}`;
+  } catch {
+    // Fall through to IP-based key.
+  }
+  const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (forwarded) return `${forwarded}:${itemId}`;
+  const server = env as { requestIP?: (req: Request) => { address?: string } | null } | undefined;
+  const ip = server?.requestIP?.(req)?.address;
+  return ip ? `${ip}:${itemId}` : undefined;
 }
 
 export { CONTINUE_MIN_SEC };
@@ -96,12 +127,24 @@ function page<T>(list: T[], q: { limit?: string; offset?: string }): T[] {
 }
 
 /**
- * Declares the optional ?start= (seconds) and ?video=copy (remux: keep the file's H.264/HEVC,
- * convert only the audio) for RPC; never rejects (see startSec; any other video = encode).
+ * Declares the optional ?start= (seconds), ?video=copy (remux: keep the file's H.264/HEVC,
+ * convert only the audio) and ?container=ts (MPEG-TS instead of fragmented MP4) for RPC;
+ * never rejects (see startSec; any other video = encode, any other container = mp4).
  */
-const transcodeQuery = validator('query', (q): { start?: string; video?: string } => ({
-  start: typeof q.start === 'string' ? q.start : undefined,
-  video: typeof q.video === 'string' ? q.video : undefined,
+const transcodeQuery = validator(
+  'query',
+  (q): { start?: string; video?: string; container?: string; cid?: string } => ({
+    start: typeof q.start === 'string' ? q.start : undefined,
+    video: typeof q.video === 'string' ? q.video : undefined,
+    container: typeof q.container === 'string' ? q.container : undefined,
+    cid: typeof q.cid === 'string' ? q.cid : undefined,
+  }),
+);
+
+/** Declares ?at= and the optional ?min= (seconds) of GET /items/:id/remux-start; never rejects. */
+const remuxStartQuery = validator('query', (q): { at: string; min?: string } => ({
+  at: typeof q.at === 'string' ? q.at : '0',
+  min: typeof q.min === 'string' ? q.min : undefined,
 }));
 
 /** Lenient: a non-negative number of seconds, clamped to the duration; else 0. */
@@ -234,6 +277,7 @@ export function mediaRoutes({
   readAhead,
   readAheadMinBytesPerSec = Infinity,
   renditions,
+  keyframeTime,
 }: MediaDeps) {
   /** Subtitle file versions already warned about (one warning per empty file). */
   const emptySubtitles = new Set<string>();
@@ -377,6 +421,7 @@ export function mediaRoutes({
       // to seek, the player requests again with a new start. The stream's own timeline
       // starts at 0, so the real position is start + video.currentTime. ?video=copy keeps
       // an H.264/HEVC video stream as it is (a remux; for any other codec it is encoded).
+      // ?container=ts sends the same streams as MPEG-TS (video/mp2t).
       .get('/items/:id/transcode', transcodeQuery, async (c) => {
         const entry = await catalog.entry(c.req.param('id'));
         if (!entry || !source || entry.item.kind !== 'video') return c.json(notFound('video'), 404);
@@ -385,8 +430,9 @@ export function mediaRoutes({
         const codec = entry.item.videoCodec;
         const mode: VideoMode =
           query.video === 'copy' && codec && COPYABLE_VIDEO.has(codec) ? 'copy' : 'encode';
+        const container: StreamContainer = query.container === 'ts' ? 'ts' : 'mp4';
         const headers = {
-          'content-type': 'video/mp4',
+          'content-type': CONTAINER_TYPES[container],
           'accept-ranges': 'none',
           'cache-control': 'no-store',
           'x-transcode-start': String(start),
@@ -396,7 +442,14 @@ export function mediaRoutes({
         if (c.req.method === 'HEAD') return new Response(null, { status: 200, headers });
         const input = await source.ffmpegInput(entry.ref);
         if (!input) return c.json(notFound('file'), 404);
-        const result = await transcoder.start(input, start, c.req.raw.signal, { mode, codec });
+        const clientKey = transcodeClientKey(c.env, c.req.raw, entry.item.id);
+        const result = await transcoder.start(
+          input,
+          start,
+          c.req.raw.signal,
+          { mode, codec, container },
+          clientKey,
+        );
         if (!result.ok) {
           if (result.status === 500) console.warn(`transcode ${entry.item.id}: ${result.error}`);
           const retry = result.status === 503 ? { 'retry-after': '2' } : undefined;
@@ -404,6 +457,33 @@ export function mediaRoutes({
         }
         disableIdleTimeout(c.env, c.req.raw);
         return new Response(result.body, { status: 200, headers });
+      })
+
+      // Where a remux (/transcode?video=copy) asked to start at ?at= really starts: a copied
+      // video starts at a keyframe, so the player uses this as the remux's start and as its
+      // offset (position, subtitles). ?min= (a forward seek) moves it to the first keyframe at
+      // or after min when the one at or before `at` is earlier. RemuxStart.
+      .get('/items/:id/remux-start', remuxStartQuery, async (c) => {
+        const entry = await catalog.entry(c.req.param('id'));
+        if (!entry || entry.item.kind !== 'video') return c.json(notFound('video'), 404);
+        const query = c.req.valid('query');
+        const at = startSec(query.at, entry.item.durationSec);
+        const rawMin = query.min === undefined ? Number.NaN : Number(query.min);
+        const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : undefined;
+        const codec = entry.item.videoCodec;
+        const copyable = !!codec && COPYABLE_VIDEO.has(codec);
+        const keyframe =
+          at > 0 && copyable && keyframeTime
+            ? await keyframeTime(entry.ref, at, min).catch(() => null)
+            : null;
+        if (at > 0 && copyable && keyframe === null) {
+          console.warn(`remux-start ${entry.item.id}: no keyframe found near ${at} s`);
+        }
+        const body: RemuxStart =
+          keyframe === null
+            ? { startSec: at, exact: at === 0 }
+            : { startSec: Math.round(keyframe * 1000) / 1000, exact: true };
+        return c.json(body, 200);
       })
 
       // A sidecar subtitle as WebVTT (SRT and MicroDVD converted, legacy encodings decoded to
@@ -418,7 +498,9 @@ export function mediaRoutes({
         if (!entry || !track || !source) return c.json(notFound('subtitle'), 404);
         const st = await source.stat(track.ref);
         if (!st) return c.json(notFound('subtitle'), 404);
-        const etag = etagFor(`${st.version}-${track.id}`);
+        const rawShift = Number(c.req.query('shift') ?? 0);
+        const shift = Number.isFinite(rawShift) && rawShift > 0 ? rawShift : 0;
+        const etag = etagFor(`${st.version}-${track.id}${shift > 0 ? `-s${shift}` : ''}`);
         const headers = {
           'content-type': 'text/vtt; charset=utf-8',
           'cache-control': 'public, max-age=3600, must-revalidate',
@@ -444,7 +526,8 @@ export function mediaRoutes({
             `subtitles ${entry.item.id} "${entry.item.title}": ${track.name} has no cues (${kind}), serving an empty track`,
           );
         }
-        return new Response(vtt, { status: 200, headers });
+        const body = shift > 0 ? shiftWebVtt(vtt, shift) : vtt;
+        return new Response(body, { status: 200, headers });
       })
 
       // Continue Watching (see continueWatching); positions for items no longer in the

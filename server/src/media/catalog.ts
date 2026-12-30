@@ -18,6 +18,7 @@ import {
   type CategoryOverrides,
 } from '../categories.js';
 import type { FfmpegTools } from './ffmpeg.js';
+import { withCachedInputs } from './cache-budget.js';
 import { kindOf } from './kinds.js';
 import {
   detectKind,
@@ -706,8 +707,10 @@ export class Catalog {
     if (info?.fps) return info.fps;
     if (!info || this.fpsTried.has(key)) return undefined;
     this.fpsTried.add(key);
-    const input = await source.ffmpegInput(entry.ref);
-    const fps = input ? await probeFrameRate(this.opts.tools, input) : undefined;
+    const fps = await withCachedInputs(async () => {
+      const input = await source.ffmpegInput(entry.ref);
+      return input ? await probeFrameRate(this.opts.tools, input) : undefined;
+    });
     if (fps) {
       info.fps = fps;
       void this.queueSave();
@@ -733,8 +736,10 @@ export class Catalog {
     let job = this.probing.get(key);
     if (!job) {
       job = (async () => {
-        const input = await source.ffmpegInput(ref);
-        const info = input ? await probeMedia(this.opts.tools, input, name) : null;
+        const info = await withCachedInputs(async () => {
+          const input = await source.ffmpegInput(ref);
+          return input ? await probeMedia(this.opts.tools, input, name) : null;
+        });
         this.probes.set(key, info);
         if (info) this.failedAt.delete(key);
         else this.failedAt.set(key, Date.now());

@@ -5,7 +5,9 @@ import type {
   LibraryTile,
   MediaItem,
   PlaybackProgress,
+  RemuxStart,
   Series,
+  StreamContainer,
   SubtitleTrack,
 } from '@orcflix/shared';
 import { client, createClient } from '../api/client';
@@ -33,8 +35,18 @@ export interface OrcflixApi {
   // Plain URLs for <video>/<img src>, not fetched as JSON.
   streamUrl(item: MediaItem): string;
   // `copyVideo`: a remux (the file's H.264/HEVC kept, only the audio converted to AAC).
-  transcodeUrl(item: MediaItem, startSec: number, copyVideo?: boolean): string;
-  // The TV version of a high-bitrate video (only when item.tv is set).
+  // `startSec` in whole seconds; a remux's to the millisecond (a keyframe, see remuxStart).
+  // `container`: 'ts' for MPEG-TS instead of fragmented MP4.
+  transcodeUrl(
+    item: MediaItem,
+    startSec: number,
+    copyVideo?: boolean,
+    container?: StreamContainer,
+  ): string;
+  // The keyframe a remux asked to start at `atSec` really starts at (its start and offset);
+  // `minSec`: a forward seek, which must not land before it.
+  remuxStart(item: MediaItem, atSec: number, minSec?: number): Promise<RemuxStart>;
+  // The TV version of a video: a plain MP4 (only when item.tv is set).
   tvUrl(item: MediaItem): string;
   photoUrl(item: MediaItem): string;
   // A sidecar subtitle as WebVTT text.
@@ -56,6 +68,10 @@ async function json<T>(path: string, request: Promise<Response>): Promise<T> {
 // hc's $url needs an absolute base (the TV app's server origin). The same-origin client ('/')
 // throws there, so build it on a placeholder origin and keep the path ($path skips encoding).
 const placeholder = createClient('http://same-origin.invalid');
+const CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().slice(0, 12)
+    : Math.random().toString(36).slice(2, 14);
 
 function mediaUrl(rpc: ApiClient, build: (c: ApiClient) => URL): string {
   try {
@@ -162,13 +178,26 @@ export function createHttpApi(rpc: ApiClient = client, base: string = apiBase): 
       if (url) return apiUrl(base, url);
       return mediaUrl(rpc, (c) => c.api.items[':id'].tv.$url({ param: { id: media.id } }));
     },
-    transcodeUrl: (media, startSec, copyVideo) =>
+    transcodeUrl: (media, startSec, copyVideo, container) =>
       mediaUrl(rpc, (c) =>
         c.api.items[':id'].transcode.$url({
           param: { id: media.id },
           query: {
-            start: String(Math.floor(startSec)),
+            start: String(copyVideo ? Math.round(startSec * 1000) / 1000 : Math.floor(startSec)),
             ...(copyVideo ? { video: 'copy' } : {}),
+            ...(container === 'ts' ? { container: 'ts' } : {}),
+            cid: CLIENT_ID,
+          },
+        }),
+      ),
+    remuxStart: (media, atSec, minSec) =>
+      json<RemuxStart>(
+        `/api/items/${media.id}/remux-start`,
+        item['remux-start'].$get({
+          param: { id: media.id },
+          query: {
+            at: String(Math.round(atSec * 1000) / 1000),
+            ...(minSec !== undefined ? { min: String(Math.round(minSec * 1000) / 1000) } : {}),
           },
         }),
       ),

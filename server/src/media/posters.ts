@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { PosterShape } from '@orcflix/shared';
+import { withCachedInputs } from './cache-budget.js';
 import type { CatalogEntry } from './catalog.js';
 import { GRAB_AT, Limiter, isBlankImage, renderPoster, type FfmpegTools } from './ffmpeg.js';
 import type { MediaSource } from './source.js';
@@ -226,9 +227,11 @@ export class PosterService {
     opts: Omit<Parameters<typeof renderPoster>[1], 'input' | 'outFile'>,
     tools: FfmpegTools = this.tools,
   ): Promise<void> {
-    const input = this.source ? await this.source.ffmpegInput(ref) : null;
-    if (!input) throw new Error('no ffmpeg input for item');
-    await renderPoster(tools, { ...opts, input, outFile });
+    await withCachedInputs(async () => {
+      const input = this.source ? await this.source.ffmpegInput(ref) : null;
+      if (!input) throw new Error('no ffmpeg input for item');
+      await renderPoster(tools, { ...opts, input, outFile });
+    });
   }
 
   /** Forget failures and stand-ins, e.g. after a rescan: the next request renders again. */

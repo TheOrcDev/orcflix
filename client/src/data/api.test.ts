@@ -65,18 +65,23 @@ describe('HTTP data layer', () => {
   it('builds media URLs on the server origin', () => {
     const { api } = recording(null);
     expect(api.streamUrl(item)).toBe('http://orcflix.test/api/items/go%20pro/stream');
-    expect(api.transcodeUrl(item, 90.8)).toBe(
-      'http://orcflix.test/api/items/go%20pro/transcode?start=90',
+    expect(api.transcodeUrl(item, 90.8)).toMatch(
+      /^http:\/\/orcflix\.test\/api\/items\/go%20pro\/transcode\?start=90&cid=[a-z0-9-]+$/i,
     );
-    expect(api.transcodeUrl(item, 30, true)).toBe(
-      'http://orcflix.test/api/items/go%20pro/transcode?start=30&video=copy',
+    expect(api.transcodeUrl(item, 30, true)).toMatch(
+      /^http:\/\/orcflix\.test\/api\/items\/go%20pro\/transcode\?start=30&video=copy&cid=[a-z0-9-]+$/i,
+    );
+    expect(api.transcodeUrl(item, 30, true, 'ts')).toMatch(
+      /^http:\/\/orcflix\.test\/api\/items\/go%20pro\/transcode\?start=30&video=copy&container=ts&cid=[a-z0-9-]+$/i,
     );
   });
 
   it('builds same-origin media paths for the default client', () => {
     const api = createHttpApi(createClient('/'));
     expect(api.streamUrl(item)).toBe('/api/items/go%20pro/stream');
-    expect(api.transcodeUrl(item, 0)).toBe('/api/items/go%20pro/transcode?start=0');
+    expect(api.transcodeUrl(item, 0)).toMatch(
+      /^\/api\/items\/go%20pro\/transcode\?start=0&cid=[a-z0-9-]+$/i,
+    );
     expect(api.photoUrl(item)).toBe('/api/items/go%20pro/stream');
   });
 });

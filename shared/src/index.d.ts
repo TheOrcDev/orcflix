@@ -68,9 +68,12 @@ export interface MediaItem {
   /** Videos with audio only, ffprobe codec name: 'aac', 'ac3', 'eac3', 'mp3', 'opus', ... */
   audioCodec?: string;
   /**
-   * Videos above RENDITION_MIN_MBIT (GoPro clips), once it is made: a TV version of the file
-   * (1080p H.264 + stereo AAC, at most 10 Mbit/s, moov at the front, the file's duration),
-   * served with HTTP ranges at `url`. Players try it first; the file stays the fallback.
+   * A TV version of the file once it is made: a plain MP4 (H.264 + stereo AAC, moov at the
+   * front, the file's duration) served with HTTP ranges at `url`. Videos above
+   * RENDITION_MIN_MBIT (GoPro clips) get a 1080p one at most 10 Mbit/s; files that are not an
+   * MP4 the TV plays (`playback: 'transcode'`, or H.264 in MKV/AVI or with AC3/DTS sound) get
+   * one with their H.264 copied as it is (else encoded) and AAC sound. Players try it first;
+   * the file stays the fallback.
    */
   tv?: TvRendition;
   /**
@@ -216,6 +219,23 @@ export interface ProgressUpdate {
   durationSec: number;
 }
 
+/**
+ * GET /api/items/:id/remux-start?at=<sec>[&min=<sec>]: where a remux (/transcode?video=copy)
+ * asked to start at `at` really starts, the time of a video keyframe (a copied video can only
+ * start at one). Pass it as the remux's `start` and use it as the stream's offset. `at` itself
+ * when the item is not remuxed or no keyframe was found (`exact` false).
+ */
+export interface RemuxStart {
+  startSec: number;
+  exact: boolean;
+}
+
+/**
+ * Container of a /api/items/:id/transcode stream (?container=): fragmented MP4 (the default)
+ * or MPEG-TS (`ts`, video/mp2t).
+ */
+export type StreamContainer = 'mp4' | 'ts';
+
 /** One Continue Watching entry (GET /api/progress): the progress plus its item. */
 export interface ContinueWatching extends PlaybackProgress {
   item: MediaItem;
@@ -242,7 +262,7 @@ export interface ClientLogEntry {
   data?: Record<string, string | number | boolean | null>;
 }
 
-/** A TV version of a high-bitrate video (`MediaItem.tv`). */
+/** A TV version of a video: a plain MP4 (`MediaItem.tv`). */
 export interface TvRendition {
   /** '/api/items/<id>/tv?v=<version>' (ranges, a real length; seek with currentTime). */
   url: string;

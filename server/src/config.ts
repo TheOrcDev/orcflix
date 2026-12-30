@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { corsOrigins } from './cors.js';
 import { DEFAULT_ROOT_FOLDER_NAME } from './drive/source.js';
+import { DEFAULT_CACHE_MAX_BYTES } from './media/cache-budget.js';
 
 /** The server package directory (this file lives in src/). */
 export const serverRoot = path.resolve(import.meta.dir, '..');
@@ -48,6 +49,10 @@ export interface Config {
    * DATA_DIR/media-cache, GiB). 0 turns it off. Default 400.
    */
   mediaCacheGb: number;
+  /** ORCFLIX_CACHE_MAX_BYTES: combined cap of media-cache, renditions and stream-cache. */
+  cacheMaxBytes?: number;
+  /** MEDIA_CACHE_PREFETCH: copy every remote video in the background (default off). */
+  mediaCachePrefetch?: boolean;
   /**
    * RENDITION_MIN_MBIT: videos at or above this average bitrate get a 1080p TV version in
    * DATA_DIR/renditions (made from the media cache's copy). 0 turns it off. Default 20.
@@ -84,6 +89,16 @@ function positiveInt(value: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
+function cacheMaxBytes(value: string | undefined): number {
+  const raw = value?.trim();
+  if (!raw) return DEFAULT_CACHE_MAX_BYTES;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n)) {
+    throw new Error('ORCFLIX_CACHE_MAX_BYTES must be a non-negative whole number of bytes');
+  }
+  return n;
+}
+
 function mediaSourceKind(value: string | undefined): MediaSourceKind {
   const v = (value ?? 'local').trim().toLowerCase();
   if (v === 'local' || v === '') return 'local';
@@ -110,6 +125,8 @@ export function loadConfig(env: Env = Bun.env): Config {
     transcodeConcurrency: Math.max(1, positiveInt(env.TRANSCODE_CONCURRENCY, 2)),
     streamCacheMb: positiveInt(env.STREAM_CACHE_MB, 4096),
     mediaCacheGb: positiveInt(env.MEDIA_CACHE_GB, 400),
+    cacheMaxBytes: cacheMaxBytes(env.ORCFLIX_CACHE_MAX_BYTES),
+    mediaCachePrefetch: /^(1|true|yes|on)$/i.test(env.MEDIA_CACHE_PREFETCH?.trim() ?? ''),
     renditionMinMbit: positiveInt(env.RENDITION_MIN_MBIT, 20),
     renditionThreads: Math.max(1, positiveInt(env.RENDITION_THREADS, 12)),
     readAheadMinMbit: positiveInt(env.READAHEAD_MIN_MBIT, 32),

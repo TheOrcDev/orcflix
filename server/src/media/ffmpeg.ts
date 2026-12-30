@@ -1,12 +1,33 @@
 import type { PosterShape } from '@orcflix/shared';
 import { redact } from '../drive/redact.js';
+import { pinProcessInputs } from './cache-budget.js';
 
 /**
  * Run a command with Bun.spawn and return its stdout. Rejects on a non-zero exit, a
  * missing binary or the timeout (the process is killed), with stderr in the message.
  * `timeoutMs` may be fractional; it is rounded up.
  */
-export async function run(cmd: string, args: string[], timeoutMs = 60_000): Promise<string> {
+export async function run(
+  cmd: string,
+  args: string[],
+  timeoutMs = 60_000,
+  signal?: AbortSignal,
+): Promise<string> {
+  const release = pinProcessInputs(args);
+  try {
+    return await runPinned(cmd, args, timeoutMs, signal);
+  } finally {
+    release();
+  }
+}
+
+async function runPinned(
+  cmd: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) throw new Error(`${cmd} aborted: cache size limit`);
   const proc = Bun.spawn([cmd, ...args], {
     stdin: 'ignore',
     stdout: 'pipe',
@@ -15,11 +36,20 @@ export async function run(cmd: string, args: string[], timeoutMs = 60_000): Prom
     // clip's rendition gets 128.4 * 6000) threw before ffmpeg even started.
     timeout: Math.max(1, Math.ceil(timeoutMs)),
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const abort = () => proc.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
+  let stdout: string;
+  let stderr: string;
+  let code: number;
+  try {
+    [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
   if (code !== 0) {
     const why = proc.signalCode ? `killed by ${proc.signalCode}` : `exit ${code}`;
     // stderr can name the input URL (the loopback proxy's secret path): redact it.
@@ -188,4 +218,74 @@ export async function keyframeOffset(
     if (t <= sec + 0.001) best = p;
   }
   return best;
+}
+
+/** How far past `sec` keyframeTime looks for one at or after `minSec`. */
+export const KEYFRAME_SCAN_SEC = 30;
+
+/**
+ * Time of the video keyframe a remux asked to start at `sec` really starts at: the last one at
+ * or before `sec`; with `minSec` (a forward seek must move forward), the first one at or after
+ * `minSec` when that one is earlier. null if none is found in time. ffprobe seeks like ffmpeg
+ * and is stopped as soon as the answer is known, so usually only one packet is read.
+ */
+export async function keyframeTime(
+  ffprobePath: string,
+  input: string,
+  sec: number,
+  minSec?: number,
+  timeoutMs = 6_000,
+): Promise<number | null> {
+  const release = pinProcessInputs([input]);
+  try {
+    return await keyframeTimePinned(ffprobePath, input, sec, minSec, timeoutMs);
+  } finally {
+    release();
+  }
+}
+
+async function keyframeTimePinned(
+  ffprobePath: string,
+  input: string,
+  sec: number,
+  minSec: number | undefined,
+  timeoutMs: number,
+): Promise<number | null> {
+  if (!(sec > 0)) return 0;
+  const min = minSec !== undefined && Number.isFinite(minSec) ? minSec : -Infinity;
+  const proc = Bun.spawn(
+    [
+      ffprobePath,
+      ...['-v', 'error', '-select_streams', 'v:0'],
+      ...['-read_intervals', `${sec.toFixed(3)}%+${KEYFRAME_SCAN_SEC}`],
+      ...['-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', input],
+    ],
+    { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' },
+  );
+  const timer = setTimeout(() => proc.kill('SIGKILL'), Math.max(1, Math.ceil(timeoutMs)));
+  let found: number | null = null;
+  try {
+    const decoder = new TextDecoder();
+    let rest = '';
+    search: for await (const chunk of proc.stdout) {
+      rest += decoder.decode(chunk, { stream: true });
+      const lines = rest.split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) {
+        const [pts, flags] = line.trim().split(',');
+        const t = Number(pts);
+        if (!flags?.includes('K') || pts === '' || !Number.isFinite(t)) continue;
+        if (t >= min) {
+          found = t;
+          break search;
+        }
+      }
+    }
+  } catch {
+    found = null;
+  } finally {
+    clearTimeout(timer);
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+  }
+  return found;
 }

@@ -11,8 +11,17 @@ import { apiCors } from './cors.js';
 import { createDriveSource } from './drive/index.js';
 import { Catalog } from './media/catalog.js';
 import { isMediaPath, MediaActivity } from './media/activity.js';
+import {
+  CacheBudget,
+  CacheScope,
+  DEFAULT_CACHE_MAX_BYTES,
+  newCacheScope,
+  outsideCacheScope,
+  releaseWithResponse,
+  withCachedInputs,
+} from './media/cache-budget.js';
 import { CachedSource } from './media/cached-source.js';
-import { keyframeOffset, Limiter, type FfmpegTools } from './media/ffmpeg.js';
+import { keyframeOffset, keyframeTime, Limiter, type FfmpegTools } from './media/ffmpeg.js';
 import { MediaCache, type MediaCacheOptions } from './media/media-cache.js';
 import { RenditionService, type RenditionOptions } from './media/renditions.js';
 import { LocalFolderSource } from './media/local-source.js';
@@ -48,6 +57,8 @@ export interface AppOptions {
   activity?: MediaActivity;
   /** TV rendition settings (tests: a low bitrate threshold, a fast preset). */
   renditions?: Partial<Pick<RenditionOptions, 'minBytesPerSec' | 'preset' | 'threads' | 'nice'>>;
+  /** How often to enforce the combined cache cap (tests). */
+  cacheIntervalMs?: number;
   /** Media cache settings (tests: small requests, a fast poll, a busy switch). */
   mediaCache?: Partial<Pick<MediaCacheOptions, 'maxBytes' | 'pollMs' | 'requestBytes' | 'isBusy'>>;
   streamCache?: Partial<
@@ -97,6 +108,7 @@ export interface OrcflixApp extends MediaDeps {
   activity: MediaActivity;
   /** Remote sources: whole copies of the videos on disk (null when off or local). */
   mediaCache: MediaCache | null;
+  cacheBudget: CacheBudget;
   /** TV versions of high-bitrate videos (null when off). */
   renditions: RenditionService | null;
 }
@@ -112,7 +124,13 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
   if (original && opts.logger) console.log(`media source: ${original.kind}`);
 
   const activity = opts.activity ?? new MediaActivity();
-  // Remote sources: whole copies of the videos on disk, downloaded while nothing plays.
+  // One cap for whole copies, TV versions and stream segments together.
+  const cacheBudget = new CacheBudget({
+    dataDir: config.dataDir,
+    maxBytes: config.cacheMaxBytes ?? DEFAULT_CACHE_MAX_BYTES,
+    intervalMs: opts.cacheIntervalMs,
+  });
+  // Remote sources: whole copies of videos someone played, downloaded while nothing plays.
   const sourceRange = original?.openRange?.bind(original);
   const mediaCacheBytes = opts.mediaCache?.maxBytes ?? config.mediaCacheGb * 1024 ** 3;
   // Assigned below; a finished copy starts its TV rendition.
@@ -123,9 +141,11 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
           dir: path.join(config.dataDir, 'media-cache'),
           open: sourceRange,
           isBusy: () => activity.active,
-          onCopied: (ref) => renditions?.localReady(ref),
+          onCopied: (ref) => renditions?.prioritize(ref),
           ...opts.mediaCache,
           maxBytes: mediaCacheBytes,
+          budget: cacheBudget,
+          onDemand: !config.mediaCachePrefetch,
         })
       : null;
   const source = original && mediaCache ? new CachedSource(original, mediaCache) : original;
@@ -137,8 +157,10 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
           ffmpegPath: config.ffmpegPath,
           ffprobePath: config.ffprobePath,
           threads: config.renditionThreads,
-          // Local files (MEDIA_SOURCE=local) or the media cache's copy; never Drive itself.
+          // Local files (MEDIA_SOURCE=local) or the media cache's copy.
           localInput: (ref) => source.ffmpegInput(ref),
+          budget: cacheBudget,
+          onDemand: source.kind !== 'local' && !config.mediaCachePrefetch,
           ...opts.renditions,
           minBytesPerSec,
         })
@@ -161,12 +183,14 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
         maxBytes: config.streamCacheMb * 1024 * 1024,
         open: openRange,
         isBusy: () => tools.limiter.busy || posters.busy,
-        keyframeOffset: async (ref, sec) => {
-          const input = await source?.ffmpegInput(ref);
-          if (!input) return null;
-          return tools.limiter.run(() => keyframeOffset(tools.ffprobePath, input, sec));
-        },
+        keyframeOffset: async (ref, sec) =>
+          withCachedInputs(async () => {
+            const input = await source?.ffmpegInput(ref);
+            if (!input) return null;
+            return tools.limiter.run(() => keyframeOffset(tools.ffprobePath, input, sec));
+          }),
         ...opts.streamCache,
+        budget: cacheBudget,
       })
     : null;
   // High-bitrate remote videos: two Drive connections (no second one while posters render).
@@ -189,39 +213,55 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
     // Remote files probe slowly: publish the catalog first, fill in codecs in the background.
     deferProbes: source?.kind === 'drive',
     onError: (err) => console.error('library scan failed', err),
-    onScanned: (videos) => {
-      // Each starts at once (the stream cache's sync first, as before), independently.
-      if (streamCache) {
-        void (async () => {
-          await streamCache.sync(videos);
-          // Saved positions: cache the bytes there (finished ones were never cached).
-          for (const p of await progress.all()) {
-            const entry = await catalog.entry(p.itemId);
-            if (entry?.item.kind !== 'video') continue;
-            streamCache.setResume(remoteFileOf(entry), resumeSecOf(p), 0);
-          }
-        })().catch((err) => console.warn('stream cache sync failed', err));
-      }
-      renditions?.sync(videos).catch((err) => console.warn('renditions sync failed', err));
-      if (mediaCache) {
-        void (async () => {
-          // Videos being watched first, then the highest bitrates (GoPro clips need it most).
+    onScanned: (videos) =>
+      outsideCacheScope(() => {
+        // Each starts at once (the stream cache's sync first, as before), independently.
+        if (streamCache) {
+          void (async () => {
+            await streamCache.sync(videos);
+            // Saved positions: cache the bytes there (finished ones were never cached).
+            for (const p of await progress.all()) {
+              const entry = await catalog.entry(p.itemId);
+              if (entry?.item.kind !== 'video') continue;
+              streamCache.setResume(remoteFileOf(entry), resumeSecOf(p), 0);
+            }
+          })().catch((err) => console.warn('stream cache sync failed', err));
+        }
+        if (!renditions && !mediaCache) return;
+        // Videos being watched (a saved position, not finished) go first in both queues.
+        const watched = (async () => {
           const watching = new Set<string>();
           for (const p of await progress.all()) {
             const entry = p.finished ? undefined : await catalog.entry(p.itemId);
             if (entry) watching.add(entry.ref);
           }
-          const rate = (v: { size: number; durationSec?: number }) =>
-            v.durationSec ? v.size / v.durationSec : 0;
-          await mediaCache.sync(
-            [...videos].sort(
-              (a, b) =>
-                Number(watching.has(b.ref)) - Number(watching.has(a.ref)) || rate(b) - rate(a),
-            ),
-          );
-        })().catch((err) => console.warn('media cache sync failed', err));
-      }
-    },
+          return watching;
+        })();
+        const service = renditions;
+        if (service) {
+          // At once (item.tv is set here), then the watched videos are moved to the front.
+          const synced = service.sync(videos);
+          Promise.all([synced, watched])
+            .then(([, watching]) => {
+              for (const ref of [...watching].reverse()) service.prioritize(ref);
+            })
+            .catch((err) => console.warn('renditions sync failed', err));
+        }
+        if (mediaCache) {
+          void (async () => {
+            // Then the highest bitrates (GoPro clips need it most).
+            const watching = await watched;
+            const rate = (v: { size: number; durationSec?: number }) =>
+              v.durationSec ? v.size / v.durationSec : 0;
+            await mediaCache.sync(
+              [...videos].sort(
+                (a, b) =>
+                  Number(watching.has(b.ref)) - Number(watching.has(a.ref)) || rate(b) - rate(a),
+              ),
+            );
+          })().catch((err) => console.warn('media cache sync failed', err));
+        }
+      }),
   });
   const transcoder = new Transcoder({
     ffmpegPath: config.ffmpegPath,
@@ -236,6 +276,21 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
 
   const app = new Hono();
   if (opts.logger) app.use(requestLogger());
+  // Cached files stay on disk until the response that reads them has ended.
+  app.use('/api/*', (c, next) => {
+    const scope = new CacheScope();
+    return newCacheScope(scope, async () => {
+      try {
+        await next();
+      } catch (err) {
+        scope.close();
+        throw err;
+      }
+      if (scope.active) {
+        c.res = releaseWithResponse(c.res, scope, c.req.method, c.req.raw.signal);
+      } else scope.close();
+    });
+  });
   app.use('/api/*', async (c, next) => {
     // Settings older than CATEGORIES_TTL_SEC reload in the background; a rescan reloads first.
     if (c.req.method === 'POST' && c.req.path === '/api/rescan') await categories.refresh();
@@ -245,10 +300,16 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
   app.use('/api/items/*', async (c, next) => {
     if (isMediaPath(c.req.path)) {
       activity.touch();
-      // A video someone plays is copied to disk next (once the play is over).
-      if (mediaCache) {
+      // A video someone plays is copied to disk next (once the play is over), and its TV
+      // version made next (from that copy).
+      if (mediaCache || renditions) {
         const entry = await catalog.entry(decodeURIComponent(c.req.path.split('/')[3] ?? ''));
-        if (entry?.item.kind === 'video') mediaCache.prioritize(entry.ref);
+        if (entry?.item.kind === 'video' && c.req.method !== 'HEAD') {
+          // The TV version already satisfies TV playback: don't download a second copy.
+          const hasTv = !!renditions?.file(entry.item, entry.version);
+          if (!(hasTv && c.req.path.endsWith('/tv'))) mediaCache?.prioritize(entry.ref);
+          renditions?.prioritize(entry.ref);
+        }
       }
     }
     await next();
@@ -268,6 +329,12 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
         readAhead,
         readAheadMinBytesPerSec: (config.readAheadMinMbit * 1e6) / 8,
         renditions,
+        // A player waiting to seek: not queued behind scans and posters (the shared limiter).
+        keyframeTime: async (ref, sec, minSec) =>
+          withCachedInputs(async () => {
+            const input = await source?.ffmpegInput(ref);
+            return input ? keyframeTime(config.ffprobePath, input, sec, minSec) : null;
+          }),
       },
       opts.clientLog,
     ),
@@ -287,6 +354,7 @@ export function buildApp(config: Config, opts: AppOptions = {}): OrcflixApp {
     categories,
     activity,
     mediaCache,
+    cacheBudget,
     renditions,
     catalog,
     posters,

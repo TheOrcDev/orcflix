@@ -9,6 +9,9 @@ import {
   SEEK_CHECK_MS,
   SEEK_COMMIT_MS,
   START_TIMEOUT_MS,
+  STREAM_RELOAD_COOLDOWN_MS,
+  STREAM_SEEK_COMMIT_MS,
+  STREAM_TEARDOWN_MS,
 } from './playback';
 import { NO_DIRECT_KEY, type CanPlayType } from './capabilities';
 import { SEEK_CHAIN_MS } from './seek';
@@ -76,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -194,15 +198,18 @@ describe('VideoPlayer', () => {
     expect(video.currentTime).toBe(90);
     advance(250);
     tick(60.5);
+    // Clean <video> teardown before assigning the new stream URL.
+    expect(video.hasAttribute('src')).toBe(false);
+    advance(STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/clip/transcode?start=90');
     expect(video.paused).toBe(false);
     expect(player().getAttribute('data-mode')).toBe('transcode');
     tick(2);
     expect(position()).toBe('1:32');
-    // Later seeks restart the transcode.
-    advance(SEEK_CHAIN_MS);
+    // Later seeks restart the transcode after the stream debounce + cooldown + teardown.
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     press('ArrowRight');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/clip/transcode?start=102');
   });
 
@@ -218,19 +225,64 @@ describe('VideoPlayer', () => {
 
   it('seeks a transcode by restarting the stream at the new position', () => {
     const { video, press, advance, tick } = setup(transcode, 100);
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     tick(20);
     expect(position()).toBe('2:00');
     press('ArrowRight');
     press('ArrowRight');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=140');
     expect(video.paused).toBe(false);
     tick(3);
     expect(position()).toBe('2:23');
-    advance(SEEK_CHAIN_MS);
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     press('ArrowLeft');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=133');
+  });
+
+  it('debounces rapid stream seeks, tears down <video> cleanly, and enforces reload cooldown', () => {
+    const loadSpy = vi.spyOn(HTMLMediaElement.prototype, 'load');
+    const { video, press, advance, tick } = setup(transcode, 100);
+    const assigned: string[] = [];
+    const origSetAttr = video.setAttribute.bind(video);
+    const origDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    // Track every transcode URL assigned to video.src.
+    const spy = vi.spyOn(video, 'src', 'set').mockImplementation((val: string) => {
+      assigned.push(val);
+      origDesc?.set?.call(video, val);
+    });
+    void origSetAttr;
+    advance(STREAM_RELOAD_COOLDOWN_MS);
+    tick(0);
+
+    // Rapid presses spaced 600 ms apart (> SEEK_COMMIT_MS, < STREAM_SEEK_COMMIT_MS) coalesce into one reload.
+    press('ArrowRight');
+    advance(600);
+    press('ArrowRight');
+    advance(600);
+    press('ArrowRight');
+    expect(assigned).toEqual([]);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=100');
+
+    // Once presses stop, <video> is paused, src removed, and load() called before assigning the new URL.
+    advance(STREAM_SEEK_COMMIT_MS);
+    expect(video.hasAttribute('src')).toBe(false);
+    expect(loadSpy).toHaveBeenCalled();
+    expect(assigned).toEqual([]);
+
+    advance(STREAM_TEARDOWN_MS);
+    expect(assigned).toHaveLength(1);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=130');
+
+    // Another seek immediately after reload waits out STREAM_RELOAD_COOLDOWN_MS before tearing down again.
+    press('ArrowRight');
+    advance(STREAM_SEEK_COMMIT_MS);
+    expect(assigned).toHaveLength(1);
+    advance(STREAM_RELOAD_COOLDOWN_MS + STREAM_TEARDOWN_MS);
+    expect(assigned).toHaveLength(2);
+    expect(video.getAttribute('src')).toBe('/api/items/old/transcode?start=140');
+    spy.mockRestore();
   });
 
   it('hides the controls after a few seconds of playback and shows them on any key', () => {
@@ -406,13 +458,18 @@ describe('fallback when the player cannot play the file', () => {
   // An older LG TV: H.264/AAC only.
   const oldTv: CanPlayType = (type) => (/avc1|mp4a\.40/.test(type) ? 'probably' : '');
 
-  function play(item: MediaItem, startSec = 0, canPlay: CanPlayType | null = oldTv) {
+  function play(
+    item: MediaItem,
+    startSec = 0,
+    canPlay: CanPlayType | null = oldTv,
+    overrides: Parameters<typeof testApi>[0] = {},
+  ) {
     const onClose = vi.fn<(saved: Promise<void>) => void>();
     render(
       <VideoPlayer
         item={item}
         startSec={startSec}
-        api={testApi()}
+        api={testApi(overrides)}
         onClose={onClose}
         canPlay={canPlay}
       />,
@@ -422,6 +479,7 @@ describe('fallback when the player cannot play the file', () => {
       act(() => {
         Object.defineProperty(video, 'error', { value: { code }, configurable: true });
         fireEvent(video, new Event('error'));
+        vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
       });
     const press = (key: string) =>
       act(() => {
@@ -434,6 +492,12 @@ describe('fallback when the player cannot play the file', () => {
     return { video, onClose, fail, press };
   }
 
+  // A remux from a position first asks the server for its keyframe (an async answer).
+  const settle = () =>
+    act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
   // A <video> that never gets a frame and never says why (what the TV did).
   const stall = () =>
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
@@ -444,7 +508,7 @@ describe('fallback when the player cannot play the file', () => {
       return new Promise<void>(() => {});
     });
 
-  it('falls back to a remux, then a transcode, when the file shows no frame', () => {
+  it('falls back to a remux, then a transcode, when the file shows no frame', async () => {
     stall();
     const { video } = play(sampleMovie, 125);
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/stream');
@@ -453,8 +517,9 @@ describe('fallback when the player cannot play the file', () => {
     });
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/stream');
     act(() => {
-      vi.advanceTimersByTime(1);
+      vi.advanceTimersByTime(1 + STREAM_TEARDOWN_MS);
     });
+    await settle();
     // Same spot: the resume position, video copied, audio converted.
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=125&video=copy');
     expect(player().getAttribute('data-mode')).toBe('remux');
@@ -462,7 +527,7 @@ describe('fallback when the player cannot play the file', () => {
       'trying again: original video, converted sound',
     );
     act(() => {
-      vi.advanceTimersByTime(START_TIMEOUT_MS.remux);
+      vi.advanceTimersByTime(START_TIMEOUT_MS.remux + STREAM_TEARDOWN_MS);
     });
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=125');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -502,13 +567,150 @@ describe('fallback when the player cannot play the file', () => {
     expect(video.getAttribute('src')).toBe('/api/items/gx324/tv?v=abc');
   });
 
-  it('falls back from the TV version to the file, then remux and transcode', () => {
+  it('falls back from the TV version to the file, then remux and transcode', async () => {
     const { video, fail } = play(gopro, 30, lgTv);
     fail(4);
     expect(video.getAttribute('src')).toBe('/api/items/gx324/stream');
     expect(document.querySelector('.player-fallback')?.textContent).toContain('original file');
     fail(4);
+    await settle();
     expect(video.getAttribute('src')).toBe('/api/items/gx324/transcode?start=30&video=copy');
+  });
+
+  // The Many Adventures of Winnie the Pooh as probed: H.264 High in MKV with DTS, keyframes
+  // up to ~10 s apart. The LG TV gets a remux (it decodes the video, not the DTS).
+  const bluray: MediaItem = {
+    ...direct,
+    id: 'pooh',
+    title: 'Pooh',
+    durationSec: 4439.3,
+    container: 'mkv',
+    videoCodec: 'h264',
+    videoProfile: 'High',
+    pixFmt: 'yuv420p',
+    audioCodec: 'dts',
+    playback: 'transcode',
+    subtitles: [
+      {
+        id: 'sr1',
+        lang: 'sr',
+        label: 'Serbian',
+        format: 'srt',
+        url: '/api/items/pooh/subtitles/sr1.vtt',
+      },
+    ],
+  };
+  const keyframes = [56.3, 66.316, 76.4, 84.4, 90.1];
+
+  it('starts a remux at the keyframe the server names, with subtitles shifted to match', async () => {
+    const asked: Array<[number, number | undefined]> = [];
+    const { video, press } = play(bluray, 75, lgTv, {
+      source: 'http',
+      remuxStart: async (_item, at, min) => {
+        asked.push([at, min]);
+        const startSec =
+          min === undefined
+            ? Math.max(...keyframes.filter((t) => t <= at))
+            : Math.min(...keyframes.filter((t) => t >= min));
+        return { startSec, exact: true };
+      },
+    });
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    // Nothing loads until the server says where the remux starts.
+    expect(video.getAttribute('src')).toBeNull();
+    await settle();
+    expect(asked).toEqual([[75, undefined]]);
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=66.316&video=copy');
+    expect(document.querySelector('track')?.getAttribute('src')).toBe(
+      '/api/items/pooh/subtitles/sr1.vtt?shift=66.316',
+    );
+    // 10 s in (76.316 s): a forward seek to 86.316 s must not land back before 77.316 s.
+    act(() => {
+      // A picture (jsdom's videoWidth is 0, which the no-frame guard takes for a black one).
+      Object.defineProperty(video, 'videoWidth', { value: 1792, configurable: true });
+      video.currentTime = 10;
+      fireEvent(video, new Event('playing'));
+      fireEvent(video, new Event('timeupdate'));
+    });
+    press('ArrowRight');
+    act(() => {
+      vi.advanceTimersByTime(STREAM_SEEK_COMMIT_MS + STREAM_RELOAD_COOLDOWN_MS);
+    });
+    await settle();
+    act(() => {
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+    });
+    await settle();
+    expect(asked[1]).toEqual([86.316, 77.316]);
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=84.4&video=copy');
+    expect(document.querySelector('track')?.getAttribute('src')).toBe(
+      '/api/items/pooh/subtitles/sr1.vtt?shift=84.4',
+    );
+  });
+
+  it('starts a remux where it was asked when the server cannot say', async () => {
+    const { video } = play(bluray, 75, lgTv, {
+      remuxStart: async () => {
+        throw new Error('offline');
+      },
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await settle();
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=75&video=copy');
+  });
+
+  // What the LG TV logged on 2026-12-20: the stream's size, the clock running, sound, and every
+  // frame counter at 0 (a black picture).
+  const counters = (video: HTMLVideoElement, frames: number) => {
+    Object.defineProperties(video, {
+      videoWidth: { value: 1792, configurable: true },
+      paused: { value: false, configurable: true },
+      webkitDecodedFrameCount: { value: frames, configurable: true },
+      getVideoPlaybackQuality: {
+        value: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }),
+        configurable: true,
+      },
+    });
+  };
+  const playTo = (video: HTMLVideoElement, sec: number) =>
+    act(() => {
+      video.currentTime = sec;
+      fireEvent(video, new Event('playing'));
+      fireEvent(video, new Event('timeupdate'));
+    });
+
+  it('falls back to a transcode when a remux plays on without decoding a frame', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { video } = play(bluray, 0, lgTv);
+    await settle();
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=0&video=copy');
+    counters(video, 0);
+    playTo(video, 1.2);
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    playTo(video, 1.6);
+    act(() => {
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+    });
+    await settle();
+    expect(player().getAttribute('data-mode')).toBe('transcode');
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/transcode?start=1');
+  });
+
+  it('keeps a remux whose frames are counted, and one the player has no counters for', async () => {
+    const { video } = play(bluray, 0, lgTv);
+    await settle();
+    counters(video, 40);
+    playTo(video, 5);
+    expect(player().getAttribute('data-mode')).toBe('remux');
+    cleanup();
+    const bare = play(bluray, 0, lgTv);
+    await settle();
+    Object.defineProperties(bare.video, {
+      videoWidth: { value: 1792, configurable: true },
+      paused: { value: false, configurable: true },
+    });
+    playTo(bare.video, 5);
+    expect(player().getAttribute('data-mode')).toBe('remux');
   });
 
   it('leaves the file out, not the TV version, when the file failed here before', () => {
@@ -522,6 +724,7 @@ describe('fallback when the player cannot play the file', () => {
 
   it('remembers a file that only played through the fallback and starts there next time', () => {
     localStorage.clear();
+    stall();
     const { video, fail } = play(sampleMovie);
     fail(4);
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=0&video=copy');
@@ -539,7 +742,7 @@ describe('fallback when the player cannot play the file', () => {
     localStorage.clear();
   });
 
-  it('reloads a playing file once after its connection drops, without remembering it', () => {
+  it('reloads a playing file once after its connection drops, without remembering it', async () => {
     localStorage.clear();
     const { video, fail } = play(sampleMovie);
     act(() => {
@@ -552,6 +755,7 @@ describe('fallback when the player cannot play the file', () => {
     expect(player().getAttribute('data-mode')).toBe('direct');
     // Still down: on to the remux, which plays.
     fail(2);
+    await settle();
     expect(video.getAttribute('src')).toBe(
       '/api/items/sampleMovie/transcode?start=1999&video=copy',
     );
@@ -572,7 +776,7 @@ describe('fallback when the player cannot play the file', () => {
     localStorage.clear();
   });
 
-  it('moves to a remux at the target when a direct seek snaps back, without remembering it', () => {
+  it('moves to a remux at the target when a direct seek snaps back, without remembering it', async () => {
     localStorage.clear();
     const { video, press } = play(sampleMovie);
     act(() => {
@@ -589,7 +793,9 @@ describe('fallback when the player cannot play the file', () => {
       vi.advanceTimersByTime(300);
       video.currentTime = 600.3;
       fireEvent(video, new Event('timeupdate'));
+      vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
     });
+    await settle();
     expect(video.getAttribute('src')).toBe('/api/items/sampleMovie/transcode?start=610&video=copy');
     expect(player().getAttribute('data-mode')).toBe('remux');
     act(() => {
@@ -616,7 +822,11 @@ describe('fallback when the player cannot play the file', () => {
       .mockRejectedValueOnce(Object.assign(new Error('no source'), { name: 'NotSupportedError' }));
     const { video, fail } = play(sampleMovie);
     return Promise.resolve()
-      .then(() => act(async () => {}))
+      .then(() =>
+        act(async () => {
+          vi.advanceTimersByTime(STREAM_TEARDOWN_MS);
+        }),
+      )
       .then(() => {
         expect(refuse).toHaveBeenCalled();
         expect(video.getAttribute('src')).toBe(
@@ -763,7 +973,8 @@ describe('subtitles', () => {
     title: 'Big Orc Adventure',
     subtitles: [sub('en', 'en', 'English'), sub('sr', 'sr', 'Serbian')],
   };
-  const vtt = (id: string) => `WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n${id}: Čuješ li ćup?\n`;
+  const vtt = (id: string) =>
+    `WEBVTT\n\n00:00:10.000 --> 00:00:14.000\n${id}: Čuješ li ćup?\n\n00:02:10.000 --> 00:02:15.000\n${id}: Kasnije\n`;
 
   // jsdom has no text tracks: give each <track> a fake one that "loads" once it has a src,
   // with cues at file seconds 10-14 and 130-135.
@@ -846,6 +1057,69 @@ describe('subtitles', () => {
     expect(mode('en')).toBe('showing');
     expect(trackEl('sr')).toBeNull();
     expect(control('Subtitles: English')).toBeTruthy();
+  });
+
+  // The Many Adventures of Winnie the Pooh (MKV, DTS) with its plain MP4 TV version: played as
+  // a file from the saved position, its Serbian track as it is (the file's own times, no
+  // shift), showing from the start and after a seek.
+  it('shows the subtitles on the TV version of an MKV with DTS, unshifted', async () => {
+    localStorage.setItem('orcflix:subtitles', 'sr');
+    const pooh: MediaItem = {
+      ...movie,
+      id: 'pooh',
+      container: 'mkv',
+      videoCodec: 'h264',
+      videoProfile: 'High',
+      pixFmt: 'yuv420p',
+      audioCodec: 'dts',
+      playback: 'transcode',
+      subtitles: [{ ...sub('sr', 'sr', 'Serbian'), url: '/api/items/pooh/subtitles/sr.vtt' }],
+      tv: { url: '/api/items/pooh/tv?v=abc', width: 1792, height: 1080, bitrateKbps: 7300 },
+    };
+    const lgTv: CanPlayType = (type) => (/avc1|mp4a\.40/.test(type) ? 'probably' : '');
+    render(
+      <VideoPlayer
+        item={pooh}
+        startSec={600}
+        api={testApi({ source: 'http' })}
+        onClose={vi.fn()}
+        canPlay={lgTv}
+      />,
+    );
+    await flush();
+    const video = document.querySelector('video')!;
+    expect(player().getAttribute('data-mode')).toBe('tv');
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/tv?v=abc');
+    expect(trackEl('sr').getAttribute('src')).toBe('/api/items/pooh/subtitles/sr.vtt');
+    expect(mode('sr')).toBe('showing');
+    act(() => {
+      fireEvent(video, new Event('loadedmetadata'));
+      fireEvent(video, new Event('playing'));
+    });
+    expect(video.currentTime).toBe(600);
+    act(() => {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      vi.advanceTimersByTime(SEEK_COMMIT_MS);
+    });
+    expect(video.getAttribute('src')).toBe('/api/items/pooh/tv?v=abc');
+    expect(trackEl('sr').getAttribute('src')).toBe('/api/items/pooh/subtitles/sr.vtt');
+    expect(mode('sr')).toBe('showing');
+  });
+
+  // The LG TV logged subtitleMode "showing" at the start and "disabled" 3 s later: every
+  // re-render handed <track> a new ref callback, and the old one's cleanup turned it off.
+  it('keeps the track showing while the player re-renders', async () => {
+    const { tick, press, advance } = setupMovie();
+    await flush();
+    const el = trackEl('en');
+    expect(mode('en')).toBe('showing');
+    tick(1);
+    tick(2);
+    press('ArrowDown');
+    advance(CONTROLS_HIDE_MS * 2);
+    tick(3);
+    expect(trackEl('en')).toBe(el);
+    expect(mode('en')).toBe('showing');
   });
 
   it('starts off, with no <track>, in a video the viewer turned Off', async () => {
@@ -1002,24 +1276,35 @@ describe('subtitles', () => {
     expect(localStorage.getItem('orcflix:subtitles')).toBe('sr');
   });
 
-  it('lines cues up with a transcode that starts mid-file, and again after a seek', async () => {
+  it('pre-shifts WebVTT cues on resume and remounts a clean <track> after a seek', async () => {
     localStorage.setItem('orcflix:subtitles', 'sr');
-    const { press, advance, video } = setupMovie({ ...movie, playback: 'transcode' }, 120);
+    const { press, advance, video, fetched } = setupMovie({ ...movie, playback: 'transcode' }, 120);
     await flush();
     expect(video.getAttribute('src')).toBe('/api/items/movie/transcode?start=120');
-    // File 130-135 s plays at stream 10-15 s; 10-14 s is over before the stream starts.
-    expect(cueTimes('sr')).toEqual([
-      [-1, -1],
-      [10, 15],
-    ]);
-    advance(SEEK_CHAIN_MS);
+    const firstTrack = trackEl('sr');
+    expect(document.querySelectorAll('track')).toHaveLength(1);
+    const decodeSrc = (el: HTMLTrackElement) =>
+      decodeURIComponent((el.getAttribute('src') ?? '').split(',')[1] ?? '');
+    // Past cue (10-14 s) is omitted completely; 130-135 s is pre-shifted to 10-15 s.
+    const resumedVtt = decodeSrc(firstTrack);
+    expect(resumedVtt).not.toContain('Čuješ li ćup?');
+    expect(resumedVtt).toContain('00:00:10.000 --> 00:00:15.000\nsr: Kasnije');
+    expect(firstTrack.track.mode).toBe('showing');
+
+    // Seeking back to 0 disables & unmounts the old <track> and mounts a fresh one without re-fetching.
+    advance(STREAM_RELOAD_COOLDOWN_MS);
     for (let i = 0; i < 11; i++) press('ArrowLeft');
-    advance(SEEK_COMMIT_MS);
+    advance(STREAM_SEEK_COMMIT_MS + STREAM_TEARDOWN_MS);
     expect(video.getAttribute('src')).toBe('/api/items/movie/transcode?start=0');
-    expect(cueTimes('sr')).toEqual([
-      [10, 14],
-      [130, 135],
-    ]);
+    const secondTrack = trackEl('sr');
+    expect(secondTrack).not.toBe(firstTrack);
+    expect(firstTrack.track.mode).toBe('disabled');
+    expect(secondTrack.track.mode).toBe('showing');
+    expect(document.querySelectorAll('track')).toHaveLength(1);
+    expect(fetched).toEqual(['sr']);
+    const fullVtt = decodeSrc(secondTrack);
+    expect(fullVtt).toContain('00:00:10.000 --> 00:00:14.000\nsr: Čuješ li ćup?');
+    expect(fullVtt).toContain('00:02:10.000 --> 00:02:15.000\nsr: Kasnije');
   });
 
   it('lifts cues over the controls by line where CSS can’t (Firefox)', async () => {

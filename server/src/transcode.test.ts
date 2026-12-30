@@ -7,7 +7,7 @@ import { buildApp, type OrcflixApp } from './app.js';
 import { loadConfig } from './config.js';
 import { writeFakeLibrary } from './dev/fake-media.js';
 import { run } from './media/ffmpeg.js';
-import { Slots, Transcoder } from './media/transcode.js';
+import { COPY_SEEK_NUDGE_SEC, Slots, transcodeArgs, Transcoder } from './media/transcode.js';
 
 let root: string;
 let app: OrcflixApp;
@@ -16,6 +16,8 @@ let long: MediaItem;
 let camera: MediaItem;
 let surround: MediaItem;
 let hevc: MediaItem;
+let gop: MediaItem;
+let gopKeyframes: number[];
 let items: MediaItem[];
 let longPath: string;
 
@@ -96,6 +98,26 @@ beforeAll(async () => {
     ...['-x265-params', 'log-level=none:keyint=25', '-c:a', 'ac3', '-shortest'],
     path.join(media, 'Movies', 'Hevc.mkv'),
   ]);
+  // Like a BluRay rip: H.264 High with B-frames at 23.976 fps in MKV, keyframes every 2 s
+  // (real ones are often ~10 s apart), audio the TV lacks.
+  const gopPath = path.join(media, 'Movies', 'Gop.mkv');
+  await run('ffmpeg', [
+    ...['-hide_banner', '-loglevel', 'error', '-y'],
+    ...['-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=24000/1001', '-t', '10'],
+    ...['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '10'],
+    ...['-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-bf', '2'],
+    ...['-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-pix_fmt', 'yuv420p'],
+    ...['-c:a', 'ac3', '-shortest', gopPath],
+  ]);
+  gopKeyframes = (
+    await run('ffprobe', [
+      ...['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags'],
+      ...['-of', 'csv=p=0', gopPath],
+    ])
+  )
+    .split('\n')
+    .filter((line) => line.includes('K'))
+    .map((line) => Number(line.split(',')[0]));
   app = buildApp(loadConfig({ MEDIA_ROOT: media, DATA_DIR: path.join(root, 'data') }), {
     overrides: {},
   });
@@ -105,7 +127,32 @@ beforeAll(async () => {
   camera = items.find((i) => i.title === 'Camera')!;
   surround = items.find((i) => i.title === 'Surround')!;
   hevc = items.find((i) => i.title === 'Hevc')!;
+  gop = items.find((i) => i.title === 'Gop')!;
 });
+
+/** The first audio packet's duration and each stream's start in a stream ffmpeg made. */
+async function streamStart(buf: Buffer) {
+  const file = path.join(root, `start-${Math.random()}.mp4`);
+  await Bun.write(file, buf);
+  const out = (args: string[]) => run('ffprobe', ['-v', 'error', ...args, '-of', 'csv=p=0', file]);
+  const firstAudio = await out([
+    ...['-select_streams', 'a:0', '-read_intervals', '%+#1'],
+    ...['-show_entries', 'packet=duration_time'],
+  ]);
+  const starts = await out(['-show_entries', 'stream=codec_type,start_time']);
+  const start = (type: string) =>
+    Number(
+      starts
+        .split('\n')
+        .find((line) => line.startsWith(type))
+        ?.split(',')[1],
+    );
+  return {
+    firstAudioSec: Number(firstAudio.trim().split('\n')[0]),
+    videoStart: start('video'),
+    audioStart: start('audio'),
+  };
+}
 
 afterAll(async () => {
   app.transcoder.killAll();
@@ -153,6 +200,24 @@ describe('GET /api/items/:id/transcode', () => {
     expect(res.status).toBe(200);
     const info = await probe(Buffer.from(await res.arrayBuffer()));
     expect(info.streams.map((s) => s.codec_type)).toEqual(['video']);
+  });
+
+  it('seeks a remux to the keyframe with its audio, an encode exactly', () => {
+    const before = (args: string[]) => args.slice(0, args.indexOf('-i'));
+    expect(before(transcodeArgs('movie.mkv', 75, { mode: 'copy', codec: 'h264' }))).toEqual(
+      expect.arrayContaining(['-ss', (75 + COPY_SEEK_NUDGE_SEC).toFixed(3), '-noaccurate_seek']),
+    );
+    const encode = before(transcodeArgs('movie.mkv', 75));
+    expect(encode).toEqual(expect.arrayContaining(['-ss', '75.000']));
+    expect(encode).not.toContain('-noaccurate_seek');
+    expect(transcodeArgs('movie.mkv', 0, { mode: 'copy', codec: 'h264' })).not.toContain('-ss');
+  });
+
+  it('strips chapters (-map_chapters -1) so MKV remuxes emit no bin_data text track', () => {
+    const args = transcodeArgs('movie.mkv', 1746, { mode: 'copy', codec: 'h264' });
+    const idx = args.indexOf('-map_chapters');
+    expect(idx).toBeGreaterThan(-1);
+    expect(args[idx + 1]).toBe('-1');
   });
 
   it('starts at ?start= (the stream is the rest of the file)', async () => {
@@ -223,6 +288,29 @@ describe('GET /api/items/:id/transcode', () => {
     expect(Number(info.format.duration)).toBeCloseTo(6, 0);
   });
 
+  it('?container=ts sends the remux or the encode as MPEG-TS from time 0', async () => {
+    for (const video of ['copy', 'encode']) {
+      const res = await req(`/api/items/${gop.id}/transcode?start=5&video=${video}&container=ts`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('video/mp2t');
+      expect(res.headers.get('x-transcode-video')).toBe(video);
+      const buf = Buffer.from(await res.arrayBuffer());
+      // 188-byte packets, each starting with the 0x47 sync byte.
+      expect(buf.length % 188).toBe(0);
+      expect([buf[0], buf[188], buf[376]]).toEqual([0x47, 0x47, 0x47]);
+      const info = await probe(buf);
+      expect(info.format.format_name).toBe('mpegts');
+      expect(info.streams.find((s) => s.codec_type === 'video')?.codec_name).toBe('h264');
+      expect(info.streams.find((s) => s.codec_type === 'audio')).toMatchObject({
+        codec_name: 'aac',
+        channels: 2,
+      });
+      const { videoStart, audioStart } = await streamStart(buf);
+      expect(videoStart).toBeLessThan(0.2);
+      expect(audioStart).toBeLessThan(0.2);
+    }
+  });
+
   it('?video=copy from a later start begins at time 0 of the stream', async () => {
     const res = await req(`/api/items/${surround.id}/transcode?start=3&video=copy`);
     expect(res.headers.get('x-transcode-start')).toBe('3');
@@ -230,6 +318,47 @@ describe('GET /api/items/:id/transcode', () => {
     // Keyframes every second: starts at the keyframe at 3 s, so about 3 s are left.
     expect(Number(info.format.duration)).toBeGreaterThan(2.5);
     expect(Number(info.format.duration)).toBeLessThan(4.1);
+  });
+
+  // The LG TV played sound over a black picture: the audio began at `start` while the copied
+  // video began at the keyframe before it, and the muxer stretched the first AAC frame over
+  // the gap (8.7 s on a real movie).
+  it('?video=copy mid-GOP starts audio and video together at the keyframe, no stretched frame', async () => {
+    expect(gop).toMatchObject({ container: 'mkv', videoCodec: 'h264', videoProfile: 'High' });
+    const res = await req(`/api/items/${gop.id}/transcode?start=5&video=copy`);
+    expect(res.status).toBe(200);
+    const s = await streamStart(Buffer.from(await res.arrayBuffer()));
+    // One AAC frame is 1024 / 48000 s.
+    expect(s.firstAudioSec).toBeLessThan(0.05);
+    expect(Math.abs(s.videoStart - s.audioStart)).toBeLessThan(0.2);
+  });
+
+  it('GET remux-start names the keyframe a remux starts at, and the remux starts there', async () => {
+    const remuxStart = async (query: string) => {
+      const res = await req(`/api/items/${gop.id}/remux-start?${query}`);
+      expect(res.status).toBe(200);
+      return (await res.json()) as { startSec: number; exact: boolean };
+    };
+    const before5 = Math.max(...gopKeyframes.filter((t) => t <= 5));
+    const after5 = Math.min(...gopKeyframes.filter((t) => t > 5));
+    expect(before5).toBeGreaterThan(3);
+    expect(await remuxStart('at=5')).toEqual({ startSec: before5, exact: true });
+    // A forward seek from 4.6 s must not land back at the keyframe before it.
+    expect(await remuxStart('at=5&min=4.6')).toEqual({ startSec: after5, exact: true });
+    expect(await remuxStart('at=0')).toEqual({ startSec: 0, exact: true });
+    expect(await remuxStart(`at=${before5}`)).toEqual({ startSec: before5, exact: true });
+    // Asked for that keyframe, the remux starts on it (not the one before: about 10 - before5
+    // seconds remain).
+    const res = await req(`/api/items/${gop.id}/transcode?start=${before5}&video=copy`);
+    const info = await probe(Buffer.from(await res.arrayBuffer()));
+    expect(Number(info.format.duration)).toBeGreaterThan(10 - before5 - 0.3);
+    expect(Number(info.format.duration)).toBeLessThan(10 - before5 + 0.3);
+    // Not remuxed (its video is encoded): the position asked for; unknown items 404.
+    expect(await (await req(`/api/items/${tape.id}/remux-start?at=2`)).json()).toEqual({
+      startSec: 2,
+      exact: false,
+    });
+    expect((await req('/api/items/nope/remux-start?at=2')).status).toBe(404);
   });
 
   it('?video=copy keeps HEVC Main 10 and tags it hvc1 for MP4 players', async () => {
@@ -296,6 +425,21 @@ describe('transcode concurrency cap', () => {
     const r = await third;
     expect(r.ok).toBe(true);
     if (r.ok) await r.body.cancel();
+    t.killAll();
+    expect(t.slots.active).toBe(0);
+  });
+
+  it('immediately preempts a previous transcode with the same client key', async () => {
+    const t = new Transcoder({ ffmpegPath: 'ffmpeg', concurrency: 1, queueWaitMs: 200 });
+    const first = await t.start(longPath, 0, undefined, undefined, '192.168.1.150:item1');
+    expect(first.ok).toBe(true);
+    const [firstProc] = t.running;
+    // A new seek from the same client+item kills the old ffmpeg immediately and takes its slot.
+    const second = await t.start(longPath, 20, undefined, undefined, '192.168.1.150:item1');
+    expect(second.ok).toBe(true);
+    await firstProc.exited;
+    expect(firstProc.signalCode).toBe('SIGKILL');
+    if (second.ok) await second.body.cancel();
     t.killAll();
     expect(t.slots.active).toBe(0);
   });

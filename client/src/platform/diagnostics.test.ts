@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { describeElement, startDiagnostics } from './diagnostics';
+import { describeElement, FRAME_REPORTS_SEC, startDiagnostics, watchPlayback } from './diagnostics';
 
 type Sent = [string, Record<string, unknown>];
 
@@ -89,5 +89,42 @@ describe('TV diagnostics', () => {
     expect(describeElement(el)).toBe('button.sidebar-item "Movies"');
     expect(describeElement(document.body)).toBe('body');
     expect(describeElement(null)).toBe('none');
+  });
+});
+
+describe('TV playback diagnostics', () => {
+  it('reports each source, then its picture a few seconds into playing', () => {
+    const video = document.createElement('video');
+    document.body.append(video);
+    const sent: Sent[] = [];
+    const stop = watchPlayback(video, () => ({ mode: 'remux', offset: 66.316 }), {
+      enabled: true,
+      send: (e, d) => sent.push([e, d]),
+    });
+    video.setAttribute('src', 'http://tv.test/api/items/pooh/transcode?start=66.316&video=copy');
+    video.dispatchEvent(new Event('loadstart'));
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(sent[0][0]).toBe('video-meta');
+    expect(sent[0][1]).toMatchObject({
+      mode: 'remux',
+      offset: 66.316,
+      src: '/api/items/pooh/transcode?start=66.316&video=copy',
+      videoWidth: 0,
+    });
+    video.dispatchEvent(new Event('playing'));
+    vi.advanceTimersByTime(FRAME_REPORTS_SEC[0] * 1000);
+    expect(sent.map(([event]) => event)).toEqual(['video-meta', 'video-frames']);
+    expect(sent[1][1]).toMatchObject({ afterSec: FRAME_REPORTS_SEC[0] });
+    stop();
+    vi.advanceTimersByTime(60_000);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('reports nothing outside the TV build', () => {
+    const send = vi.fn();
+    const video = document.createElement('video');
+    watchPlayback(video, () => ({}), { enabled: false, send })();
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(send).not.toHaveBeenCalled();
   });
 });

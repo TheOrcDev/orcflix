@@ -1,4 +1,6 @@
 import { redact } from '../drive/redact.js';
+import { pinProcessInputs } from './cache-budget.js';
+import type { StreamContainer } from '@orcflix/shared';
 
 /**
  * Live CPU transcode (no GPU assumed) for files the TV cannot play directly:
@@ -66,23 +68,76 @@ export type TranscodeResult =
  */
 export type VideoMode = 'encode' | 'copy';
 
+/** Content-Type of a stream in each container. */
+export const CONTAINER_TYPES: Record<StreamContainer, string> = {
+  mp4: 'video/mp4',
+  ts: 'video/mp2t',
+};
+
 /** Video codecs (ffprobe names) that can be copied into the fragmented MP4 as they are. */
 export const COPYABLE_VIDEO = new Set(['h264', 'hevc']);
 
-/** ffmpeg arguments for a fragmented-MP4 stream (video encoded or copied, AAC audio) from `startSec`. */
+/**
+ * A remux seeks to `start + COPY_SEEK_NUDGE_SEC`. A copied video can only start at a keyframe,
+ * and ffmpeg seeks 0.13 s before the asked time when the video has B-frames: asked for a
+ * keyframe's exact time (what GET /items/:id/remux-start returns), it would land on the
+ * keyframe before it, a whole GOP early. The nudge keeps it on the keyframe asked for.
+ */
+export const COPY_SEEK_NUDGE_SEC = 0.25;
+
+/** The input-side seek: accurate for an encode, keyframe-aligned for a remux (see below). */
+function seekArgs(startSec: number, copy: boolean): string[] {
+  if (!(startSec > 0)) return [];
+  if (!copy) return ['-ss', startSec.toFixed(3)];
+  // A remux starts at the keyframe at or before the seek point, audio included
+  // (-noaccurate_seek): both tracks begin together at the stream's time 0. Without it the
+  // audio was cut at `start` while the video began up to a GOP (~10 s) earlier, and the MP4
+  // muxer filled the gap by stretching the first AAC frame over it; LG TVs then played the
+  // sound with a black picture.
+  return ['-ss', (startSec + COPY_SEEK_NUDGE_SEC).toFixed(3), '-noaccurate_seek'];
+}
+
+/** What a stream holds: the video encoded or copied (its codec), in which container. */
+export interface StreamOptions {
+  mode: VideoMode;
+  codec?: string;
+  container?: StreamContainer;
+}
+
+/** The muxer arguments, last on the command line (output to stdout). */
+function containerArgs(container: StreamContainer): string[] {
+  if (container === 'ts') {
+    // Timestamps from 0, like the MP4: the player adds the stream's start itself.
+    return ['-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'];
+  }
+  return [
+    // Fragmented MP4 that can be played while it is written, from a pipe.
+    '-movflags',
+    'frag_keyframe+empty_moov+default_base_moof',
+    // GoPro files carry a timecode the muxer would turn into a `tmcd` track (-dn misses it).
+    '-write_tmcd',
+    '0',
+    '-f',
+    'mp4',
+    'pipe:1',
+  ];
+}
+
+/** ffmpeg arguments for a stream (video encoded or copied, AAC audio) from `startSec`. */
 export function transcodeArgs(
   input: string,
   startSec: number,
-  video: { mode: VideoMode; codec?: string } = { mode: 'encode' },
+  video: StreamOptions = { mode: 'encode' },
 ): string[] {
   const copy = video.mode === 'copy';
+  const container = video.container ?? 'mp4';
   const videoArgs = copy
     ? [
         '-c:v',
         'copy',
         // HEVC in MP4: the 'hvc1' tag is what Safari/webOS/Chromium accept ('hev1' is not).
-        ...(video.codec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
-        // A copy starts at the keyframe before `start`: make that time 0 of the stream.
+        ...(video.codec === 'hevc' && container === 'mp4' ? ['-tag:v', 'hvc1'] : []),
+        // A copy starts at the keyframe at or before `start`: make that time 0 of the stream.
         '-avoid_negative_ts',
         'make_zero',
       ]
@@ -114,7 +169,7 @@ export function transcodeArgs(
     '-loglevel',
     'error',
     '-nostdin',
-    ...(startSec > 0 ? ['-ss', startSec.toFixed(3)] : []),
+    ...seekArgs(startSec, copy),
     // Remote input (Drive, through the loopback proxy): ride out dropped connections.
     ...(/^https?:\/\//.test(input)
       ? ['-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5']
@@ -127,6 +182,10 @@ export function transcodeArgs(
     '0:a:0?',
     '-sn',
     '-dn',
+    // Strip MKV chapters so the MP4 muxer does not emit a bin_data text track that can
+    // confuse strict TV hardware decoders.
+    '-map_chapters',
+    '-1',
     ...videoArgs,
     // Audio: stereo AAC (also what a remux is for: AC3/EAC3/DTS/TrueHD/Vorbis the player lacks).
     '-c:a',
@@ -135,15 +194,7 @@ export function transcodeArgs(
     '160k',
     '-ac',
     '2',
-    // Fragmented MP4 that can be played while it is written, from a pipe.
-    '-movflags',
-    'frag_keyframe+empty_moov+default_base_moof',
-    // GoPro files carry a timecode the muxer would turn into a `tmcd` track (-dn misses it).
-    '-write_tmcd',
-    '0',
-    '-f',
-    'mp4',
-    'pipe:1',
+    ...containerArgs(container),
   ];
 }
 
@@ -151,6 +202,7 @@ export class Transcoder {
   readonly slots: Slots;
   /** Live ffmpeg processes (for tests/diagnostics). */
   readonly running = new Set<Bun.Subprocess>();
+  private readonly activeByKey = new Map<string, () => void>();
   private readonly queueWaitMs: number;
 
   constructor(private readonly opts: TranscodeOptions) {
@@ -167,9 +219,34 @@ export class Transcoder {
     input: string,
     startSec: number,
     signal?: AbortSignal,
-    video?: { mode: VideoMode; codec?: string },
+    video?: StreamOptions,
+    key?: string,
+  ): Promise<TranscodeResult> {
+    const release = pinProcessInputs([input]);
+    let launched = false;
+    try {
+      const result = await this.startPinned(input, startSec, signal, video, key, (proc) => {
+        launched = true;
+        void proc.exited.then(release, release);
+      });
+      return result;
+    } finally {
+      if (!launched) release();
+    }
+  }
+
+  private async startPinned(
+    input: string,
+    startSec: number,
+    signal?: AbortSignal,
+    video?: StreamOptions,
+    key?: string,
+    launched?: (proc: Bun.Subprocess) => void,
   ): Promise<TranscodeResult> {
     if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };
+    // A seek from the same client on the same item supersedes its previous stream immediately,
+    // freeing its slot and killing ffmpeg without waiting for the old TCP socket to tear down.
+    if (key) this.activeByKey.get(key)?.();
     const release = await this.slots.acquire(this.queueWaitMs);
     if (!release) return { ok: false, status: 503, error: 'too many transcodes running' };
 
@@ -179,6 +256,7 @@ export class Transcoder {
       stderr: 'pipe',
     });
     this.running.add(proc);
+    launched?.(proc);
     let stderr = '';
     void (async () => {
       const decoder = new TextDecoder();
@@ -186,13 +264,20 @@ export class Transcoder {
     })().catch(() => {});
 
     let stopped = false;
+    let preempted = false;
     const stop = () => {
       if (stopped) return;
       stopped = true;
+      if (key && this.activeByKey.get(key) === preempt) this.activeByKey.delete(key);
       signal?.removeEventListener('abort', stop);
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
       release();
     };
+    const preempt = () => {
+      preempted = true;
+      stop();
+    };
+    if (key) this.activeByKey.set(key, preempt);
     signal?.addEventListener('abort', stop, { once: true });
     void proc.exited.then(() => {
       this.running.delete(proc);
@@ -210,7 +295,13 @@ export class Transcoder {
     if (!first) {
       const code = await proc.exited;
       stop();
-      if (signal?.aborted) return { ok: false, status: 503, error: 'request aborted' };
+      if (signal?.aborted || preempted) {
+        return {
+          ok: false,
+          status: 503,
+          error: preempted ? 'request superseded' : 'request aborted',
+        };
+      }
       return {
         ok: false,
         status: 500,
@@ -249,6 +340,7 @@ export class Transcoder {
 
   /** Kill every running transcode (server shutdown, tests). */
   killAll(): void {
+    this.activeByKey.clear();
     for (const proc of this.running) proc.kill('SIGKILL');
   }
 }

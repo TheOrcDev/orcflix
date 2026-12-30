@@ -42,7 +42,7 @@ OrcFlix turns a folder of videos into a Netflix-style app for the living room. P
 - **Subtitles**: `.srt`/`.vtt`/`.sub` next to the video, converted to WebVTT (also MicroDVD, told by content, and legacy Windows-1250/1252 files), with the language detected from the text when the file name doesn't say; your last language is remembered.
 - **Plays (almost) anything**: the player checks the TV's real codec support and falls back from the file to a **remux** (copy the video, convert the audio) to a full **transcode** with ffmpeg, remembering what worked.
 - **Supported formats**: videos `.mp4`, `.m4v`, `.mov`, `.mkv`, `.webm`, `.avi`, plus old phone and camera clips in `.3gp`/`.3g2` (H.263 + AMR) and `.mpg`/`.mpeg` (MPEG-1/2 + MP2), which always go through the ffmpeg transcode; photos `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.heif`. The list lives in `server/src/media/kinds.ts`.
-- **Built for slow links**: a stream cache keeps the start, end and resume point of every Drive video on disk, an optional media cache keeps whole copies on the server's SSD, and high-bitrate clips (e.g. 60 Mbit/s GoPro footage) get 1080p H.264 **TV versions** that fit over Wi-Fi.
+- **Built for slow links**: a stream cache keeps the start, end and resume point of every Drive video on disk, an optional media cache keeps whole copies on the server's SSD, high-bitrate clips (e.g. 60 Mbit/s GoPro footage) get 1080p H.264 **TV versions** that fit over Wi-Fi, and files the TV can't play as a plain MP4 (MKV with DTS or AC3, AVI) get one too: their H.264 copied as it is with AAC sound, or encoded.
 - **Animated start screen** with the ORCFLIX logo.
 - **LG webOS app**: packaged as an `.ipk` and installed over the network with LG's Developer Mode.
 
@@ -138,6 +138,8 @@ All settings are environment variables in `server/.env` and `webos/.env`. The mo
 | `DATABASE_URL`                                    | none               | Postgres for the category settings (else `categories.json`).    |
 | `STREAM_CACHE_MB`                                 | `4096`             | Stream cache cap (`0` = off).                                   |
 | `MEDIA_CACHE_GB`                                  | `400`              | Whole-copy media cache cap (`0` = off).                         |
+| `ORCFLIX_CACHE_MAX_BYTES`                         | `100000000000`     | Combined cap of all video caches, in bytes (LRU eviction).      |
+| `MEDIA_CACHE_PREFETCH`                            | `0`                | `1` = copy every Drive video, not only videos someone played.   |
 | `RENDITION_MIN_MBIT`                              | `20`               | Bitrate from which videos get a 1080p TV version (`0` = off).   |
 | `READAHEAD_MIN_MBIT`                              | `32`               | Bitrate from which Drive reads use two connections (`0` = off). |
 | `API_BASE`                                        | none (required)    | The backend URL compiled into the TV app.                       |
@@ -152,7 +154,7 @@ Run from the repo root:
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `bun run dev`                                              | Server (`bun --watch`) and Vite client together.                                     |
 | `bun run dev:client`                                       | Only Vite; its `/api` proxy goes to `ORCFLIX_API` (default `http://localhost:3001`). |
-| `bun run build`                                            | Type-check everything, emit the server's API types, build the client.                |
+| `bun run build`                                            | Type-check, emit the server's API types, build the client and its TV build.          |
 | `bun run test`                                             | `bun test` in `server/`, Vitest in `client/`, tests in `webos/`.                     |
 | `bun run lint` / `bun run format`                          | ESLint + Prettier check / fix.                                                       |
 | `bun run start:prod`                                       | The API for the TV on `0.0.0.0:3001`, no watcher.                                    |

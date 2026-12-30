@@ -4,7 +4,7 @@ import { isMediaPath } from './media/activity.js';
 import { serveNode, type ServedResponse } from './serve.js';
 
 const config = loadConfig();
-const { app, catalog, transcoder, activity } = buildApp(config, { logger: true });
+const { app, catalog, transcoder, activity, cacheBudget } = buildApp(config, { logger: true });
 
 /** One line per media response worth noting: how many bytes the player took, how fast. */
 function logMedia(info: ServedResponse, req: Request): void {
@@ -58,6 +58,7 @@ catalog
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     transcoder.killAll();
+    cacheBudget.close();
     process.exit(0);
   });
 }
